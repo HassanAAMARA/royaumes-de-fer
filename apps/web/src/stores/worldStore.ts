@@ -1,0 +1,158 @@
+import { SEATS, type Army, type Command, type Lord, type NoticeTone, type SeatId, type WorldEvent, type WorldSnapshot } from "@realms/shared";
+import { create } from "zustand";
+import { describeEvent } from "@/network/describeEvent";
+import { structuralShare } from "@/network/structuralShare";
+import type { ConnectionMode, GameConnection } from "@/network/types";
+
+export type ConnectionStatus = "connecting" | ConnectionMode;
+
+export interface Toast {
+  id: number;
+  tone: NoticeTone | "betrayal";
+  message: string;
+}
+
+export interface BetrayalAlert {
+  id: number;
+  betrayerId: string;
+  victimId: string;
+  betrayerName: string;
+  victimName: string;
+  /** performance.now() au moment de la trahison, pour les effets 3D. */
+  at: number;
+}
+
+export interface SuccessionAlert {
+  id: number;
+  kind: "fallen" | "restored";
+  houseName: string;
+  /** Maison victorieuse (chute) ou château repris (restauration). */
+  detail: string;
+}
+
+const MAX_TOASTS = 5;
+const TOAST_MS = 6_000;
+
+interface WorldStoreState {
+  status: ConnectionStatus;
+  offlineReason: string | null;
+  connection: GameConnection | null;
+  playerId: string | null;
+  snapshot: WorldSnapshot | null;
+  selectedArmyId: string | null;
+  toasts: Toast[];
+  betrayal: BetrayalAlert | null;
+  succession: SuccessionAlert | null;
+  /** Demande de recentrage de la caméra (campement, château assiégé…). */
+  cameraFocus: { id: number; x: number; z: number } | null;
+
+  attach(connection: GameConnection, offlineReason: string | null): void;
+  detach(): void;
+  receiveSnapshot(snapshot: WorldSnapshot): void;
+  receiveEvent(event: WorldEvent): void;
+  send(command: Command): void;
+  selectArmy(armyId: string | null): void;
+  pushToast(tone: Toast["tone"], message: string): void;
+  dismissToast(id: number): void;
+  clearBetrayal(): void;
+  clearSuccession(): void;
+  focusCamera(x: number, z: number): void;
+}
+
+let nextId = 1;
+
+export const useWorldStore = create<WorldStoreState>()((set, get) => ({
+  status: "connecting",
+  offlineReason: null,
+  connection: null,
+  playerId: null,
+  snapshot: null,
+  selectedArmyId: null,
+  toasts: [],
+  betrayal: null,
+  succession: null,
+  cameraFocus: null,
+
+  attach: (connection, offlineReason) =>
+    set({ connection, status: connection.mode, playerId: connection.playerId, offlineReason }),
+
+  detach: () => set({ connection: null, status: "connecting", playerId: null, snapshot: null, selectedArmyId: null }),
+
+  receiveSnapshot: (incoming) =>
+    set((state) => {
+      const snapshot = structuralShare(state.snapshot, incoming);
+      const selected = state.selectedArmyId;
+      return {
+        snapshot,
+        selectedArmyId: selected && snapshot?.armies[selected] ? selected : null,
+      };
+    }),
+
+  receiveEvent: (event) => {
+    const { snapshot, playerId } = get();
+    if (!snapshot || !playerId) return;
+
+    if (event.type === "betrayal") {
+      set({
+        betrayal: {
+          id: nextId++,
+          betrayerId: event.betrayerId,
+          victimId: event.victimId,
+          betrayerName: snapshot.lords[event.betrayerId]?.house.name ?? "Une Maison",
+          victimName: snapshot.lords[event.victimId]?.house.name ?? "son allié",
+          at: performance.now(),
+        },
+      });
+    }
+
+    const houseName = snapshot.lords[playerId]?.house.name ?? "votre Maison";
+    if (event.type === "lordFallen" && event.lordId === playerId) {
+      const killer = snapshot.lords[event.killerId]?.house.name ?? "l'ennemi";
+      set({ succession: { id: nextId++, kind: "fallen", houseName, detail: killer }, selectedArmyId: null });
+      get().focusCamera(event.campX, event.campZ);
+    }
+    if (event.type === "heirRestored" && event.lordId === playerId) {
+      set({ succession: { id: nextId++, kind: "restored", houseName, detail: SEATS[event.castleId].name } });
+    }
+
+    const toast = describeEvent(event, snapshot, playerId);
+    if (toast) get().pushToast(toast.tone, toast.message);
+  },
+
+  send: (command) => get().connection?.send(command),
+
+  selectArmy: (selectedArmyId) => set({ selectedArmyId }),
+
+  pushToast: (tone, message) => {
+    const id = nextId++;
+    set((state) => ({ toasts: [...state.toasts, { id, tone, message }].slice(-MAX_TOASTS) }));
+    setTimeout(() => get().dismissToast(id), TOAST_MS);
+  },
+
+  dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
+
+  clearBetrayal: () => set({ betrayal: null }),
+
+  clearSuccession: () => set({ succession: null }),
+
+  focusCamera: (x, z) => set({ cameraFocus: { id: nextId++, x, z } }),
+}));
+
+/* ------------------------------ Sélecteurs ------------------------------ */
+
+type S = WorldStoreState;
+
+export const selectMe = (s: S): Lord | null => (s.playerId && s.snapshot?.lords[s.playerId]) || null;
+
+export const selectGameTime = (s: S) => s.snapshot?.gameTimeMs ?? 0;
+
+/** Maison qui tient actuellement ce château (pas forcément celle dont c'est le siège ancestral). */
+export function castleOwner(snapshot: WorldSnapshot | null, seatId: SeatId): Lord | null {
+  const ownerId = snapshot?.castles[seatId]?.ownerId;
+  return (ownerId && snapshot?.lords[ownerId]) || null;
+}
+
+export function armiesOf(snapshot: WorldSnapshot | null, lordId: string | null): Army[] {
+  if (!snapshot || !lordId) return [];
+  return Object.values(snapshot.armies).filter((a) => a.ownerId === lordId);
+}

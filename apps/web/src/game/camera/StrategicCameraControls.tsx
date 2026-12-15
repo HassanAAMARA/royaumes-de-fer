@@ -1,0 +1,74 @@
+"use client";
+
+import { OrbitControls } from "@react-three/drei";
+import { useFrame } from "@react-three/fiber";
+import { useRef, type ComponentRef } from "react";
+import { useWorldStore } from "@/stores/worldStore";
+import { WORLD_SIZE } from "../config/world";
+import { terrain } from "../world/heightmap";
+
+const PAN_LIMIT = WORLD_SIZE / 2 - 20;
+const MIN_CAMERA_CLEARANCE = 3;
+/** Vitesse du vol de caméra vers un point demandé (campement, château…). */
+const FOCUS_SPEED = 3;
+
+const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
+
+/**
+ * Vue stratégique : orbite autour d'un point au sol, pan parallèle au terrain.
+ * La vue troisième personne viendra s'ajouter dans un CameraRig dédié.
+ */
+export function StrategicCameraControls({ target }: { target: [number, number, number] }) {
+  const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
+  const handledFocus = useRef<number | null>(null);
+  const flight = useRef<{ x: number; z: number } | null>(null);
+
+  useFrame(({ camera }, delta) => {
+    const c = controls.current;
+    if (!c) return;
+
+    const focus = useWorldStore.getState().cameraFocus;
+    if (focus && focus.id !== handledFocus.current) {
+      handledFocus.current = focus.id;
+      flight.current = { x: focus.x, z: focus.z };
+    }
+
+    // On décale caméra et cible ensemble pour ne pas déformer l'orbite.
+    let dx = clamp(c.target.x, -PAN_LIMIT, PAN_LIMIT) - c.target.x;
+    let dz = clamp(c.target.z, -PAN_LIMIT, PAN_LIMIT) - c.target.z;
+    const goal = flight.current;
+    if (goal) {
+      const k = Math.min(1, delta * FOCUS_SPEED);
+      dx += (goal.x - c.target.x) * k;
+      dz += (goal.z - c.target.z) * k;
+      if (Math.hypot(goal.x - c.target.x, goal.z - c.target.z) < 0.5) flight.current = null;
+    }
+    if (dx !== 0 || dz !== 0) {
+      c.target.x += dx;
+      c.target.z += dz;
+      camera.position.x += dx;
+      camera.position.z += dz;
+    }
+
+    const ground = terrain.heightAt(camera.position.x, camera.position.z) + MIN_CAMERA_CLEARANCE;
+    if (camera.position.y < ground) camera.position.y = ground;
+  });
+
+  return (
+    <OrbitControls
+      ref={controls}
+      makeDefault
+      target={target}
+      enableDamping
+      dampingFactor={0.08}
+      minDistance={12}
+      maxDistance={420}
+      maxPolarAngle={Math.PI / 2.2}
+      screenSpacePanning={false}
+      zoomSpeed={1.2}
+      onStart={() => {
+        flight.current = null;
+      }}
+    />
+  );
+}

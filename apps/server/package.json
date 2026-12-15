@@ -1,0 +1,26 @@
+{
+  "name": "server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup",
+    "start": "node dist/index.js",
+    "typecheck": "tsc --noEmit",
+    "smoke:sim": "tsx scripts/sim-smoke.ts",
+    "smoke:client": "tsx scripts/client-smoke.ts"
+  },
+  "devDependencies": {
+    "@colyseus/sdk": "^0.18.10",
+    "@types/node": "^20.19.43",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
+  },
+  "dependencies": {
+    "@colyseus/schema": "^5.0.53",
+    "@realms/shared": "^0.1.0",
+    "colyseus": "^0.18.12"
+  }
+}

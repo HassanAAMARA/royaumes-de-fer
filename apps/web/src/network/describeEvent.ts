@@ -1,0 +1,93 @@
+import { OATHBREAKER_BOUNTY_GOLD, SEATS, UNITS, type WorldEvent, type WorldSnapshot } from "@realms/shared";
+import type { Toast } from "@/stores/worldStore";
+
+/** Traduit un événement du monde en notification, du point de vue du joueur local. */
+export function describeEvent(
+  event: WorldEvent,
+  snapshot: WorldSnapshot,
+  me: string,
+): Pick<Toast, "tone" | "message"> | null {
+  const name = (lordId: string | null) => (lordId && snapshot.lords[lordId]?.house.name) || "une Maison oubliée";
+
+  switch (event.type) {
+    case "notice":
+      return event.to === me ? { tone: event.tone, message: event.message } : null;
+
+    case "pactProposed":
+      if (event.targetId === me) {
+        return { tone: "info", message: `La Maison ${name(event.proposerId)} vous propose un Pacte de Sang. Répondez depuis la Diplomatie.` };
+      }
+      if (event.proposerId === me) return { tone: "info", message: `Pacte de Sang proposé à la Maison ${name(event.targetId)}.` };
+      return null;
+
+    case "pactFormed": {
+      if (event.a === me || event.b === me) {
+        return { tone: "success", message: `Pacte de Sang scellé avec la Maison ${name(event.a === me ? event.b : event.a)}.` };
+      }
+      return { tone: "info", message: `Les Maisons ${name(event.a)} et ${name(event.b)} ont scellé un Pacte de Sang.` };
+    }
+
+    case "pactRefused":
+      return event.proposerId === me ? { tone: "error", message: `La Maison ${name(event.targetId)} ${event.reason}.` } : null;
+
+    case "betrayal":
+      if (event.betrayerId === me) {
+        return { tone: "betrayal", message: `Vous avez trahi la Maison ${name(event.victimId)}. Furie +35 % pendant 60 s, mais vous voilà Parjure.` };
+      }
+      if (event.victimId === me) return { tone: "betrayal", message: `La Maison ${name(event.betrayerId)} vous a trahi !` };
+      return { tone: "betrayal", message: `La Maison ${name(event.betrayerId)} a trahi la Maison ${name(event.victimId)} !` };
+
+    case "armyDestroyed": {
+      if (event.ownerId === me) {
+        const unit = snapshot.armies[event.armyId]?.unit;
+        return { tone: "error", message: `Un régiment${unit ? ` de ${UNITS[unit].label}` : ""} a été anéanti par la Maison ${name(event.killerId)}.` };
+      }
+      if (event.killerId === me) {
+        const bounty = event.bounty > 0 ? ` Prime du Parjure : +${OATHBREAKER_BOUNTY_GOLD} Or !` : "";
+        return { tone: "success", message: `Régiment de la Maison ${name(event.ownerId)} anéanti.${bounty}` };
+      }
+      return null;
+    }
+
+    case "famine":
+      return event.lordId === me
+        ? { tone: "error", message: "Famine ! Vos greniers sont vides : vos soldats désertent faute de Vivres." }
+        : null;
+
+    case "siegeStarted": {
+      const castle = SEATS[event.castleId].name;
+      if (event.ownerId === me) return { tone: "error", message: `${castle} est assiégé par la Maison ${name(event.attackerId)} ! Défendez vos remparts.` };
+      if (event.attackerId === me) return { tone: "info", message: `Vos béliers frappent les remparts de ${castle}.` };
+      return null;
+    }
+
+    case "castleCaptured": {
+      const castle = SEATS[event.castleId].name;
+      if (event.toId === me) return { tone: "success", message: `${castle} est tombé ! Votre bannière flotte sur le donjon : production accrue.` };
+      if (event.fromId === me) return { tone: "error", message: `${castle} est tombé aux mains de la Maison ${name(event.toId)}.` };
+      return { tone: "info", message: `La Maison ${name(event.toId)} s'empare de ${castle}.` };
+    }
+
+    case "lordFallen":
+      if (event.lordId === me) return null;
+      return { tone: "info", message: `Le seigneur de la Maison ${name(event.lordId)} est tombé. Son héritier a pris le chemin de l'exil.` };
+
+    case "lordEliminated":
+      return { tone: "info", message: `La Maison ${event.houseName} est éteinte, vaincue par la Maison ${name(event.killerId)}.` };
+
+    case "heirRestored": {
+      const castle = SEATS[event.castleId].name;
+      if (event.lordId === me) return { tone: "success", message: `L'exil prend fin : vous reprenez ${castle} !` };
+      return { tone: "info", message: `L'héritier de la Maison ${name(event.lordId)} a repris ${castle}.` };
+    }
+
+    case "offensive":
+      if (event.targetLordId === me) return { tone: "error", message: `La Maison ${name(event.attackerId)} a lancé une offensive contre vous !` };
+      return null;
+
+    case "crowned":
+      return event.lordId === me
+        ? { tone: "success", message: "Les cinq châteaux vous appartiennent : vous êtes couronné Souverain des Royaumes de Fer !" }
+        : { tone: "info", message: `La Maison ${name(event.lordId)} tient les cinq châteaux et ceint la couronne des Royaumes de Fer.` };
+  }
+}

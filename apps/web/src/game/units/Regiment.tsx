@@ -1,0 +1,229 @@
+"use client";
+
+import { type House, UNITS, type UnitType } from "@realms/shared";
+import { Billboard } from "@react-three/drei";
+import { useFrame } from "@react-three/fiber";
+import { type RefObject, useEffect, useMemo, useRef } from "react";
+import * as THREE from "three";
+import { getSharedBannerTexture } from "@/heraldry/bannerTexture";
+import { useWorldStore } from "@/stores/worldStore";
+import { SEA_LEVEL } from "../config/world";
+import { terrain } from "../world/heightmap";
+import { createClickGesture, LEFT_BUTTON, RIGHT_BUTTON } from "./clickGesture";
+import { FIGURE_SCALE, formationRadius, GAIT_FREQUENCY, getFormation } from "./formation";
+import { orderSelectedArmyToChase } from "./orders";
+import { RELATION_COLORS, relationTo, type Relation } from "./relations";
+import { createNeutralMaterial, gaitUniformsOf, getHouseMaterial, getUnitKit } from "./unitKit";
+
+/** Vitesse de convergence vers la position synchronisée (patchs à 10 Hz). */
+const POSITION_SMOOTHING = 10;
+const HEADING_SMOOTHING = 6;
+const BAR_WIDTH = 5;
+const POLE_HEIGHT = 5.5;
+
+const dummy = new THREE.Object3D();
+const white = new THREE.Color("#ffffff");
+
+const groundAt = (x: number, z: number) => Math.max(terrain.heightAt(x, z), SEA_LEVEL - 0.4);
+
+function shortestAngle(from: number, to: number) {
+  return Math.atan2(Math.sin(to - from), Math.cos(to - from));
+}
+
+export function Regiment({ armyId }: { armyId: string }) {
+  const unit = useWorldStore((s) => s.snapshot?.armies[armyId]?.unit);
+  const ownerId = useWorldStore((s) => s.snapshot?.armies[armyId]?.ownerId);
+  const house = useWorldStore((s) => (ownerId ? s.snapshot?.lords[ownerId]?.house : undefined));
+  if (!unit || !ownerId || !house) return null;
+  return <RegimentView armyId={armyId} unit={unit} ownerId={ownerId} house={house} />;
+}
+
+interface RegimentViewProps {
+  armyId: string;
+  unit: UnitType;
+  ownerId: string;
+  house: House;
+}
+
+function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
+  const relation = useWorldStore((s) => relationTo(s, ownerId));
+  const selected = useWorldStore((s) => s.selectedArmyId === armyId);
+  const visibleCount = useWorldStore((s) => Math.ceil(s.snapshot?.armies[armyId]?.count ?? 0));
+
+  const root = useRef<THREE.Group>(null);
+  const body = useRef<THREE.Group>(null);
+  const flag = useRef<THREE.Mesh>(null);
+  const ring = useRef<THREE.Mesh>(null);
+  const bar = useRef<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>(null);
+  const primary = useRef<THREE.InstancedMesh>(null);
+  const secondary = useRef<THREE.InstancedMesh>(null);
+  const neutral = useRef<THREE.InstancedMesh>(null);
+  const motion = useRef({ ready: false, x: 0, z: 0, heading: 0, drawnCount: -1, gait: 0 });
+
+  const kit = getUnitKit()[unit];
+  const slots = getFormation(unit);
+  const radius = formationRadius(unit);
+  const size = UNITS[unit].size;
+  const rear = Math.min(...slots.map(([, z]) => z)) - 1.5;
+  const phase = useMemo(() => (armyId.length * 1.37) % (Math.PI * 2), [armyId]);
+  const gaitMaterial = useMemo(() => createNeutralMaterial(), []);
+  useEffect(() => () => gaitMaterial.material.dispose(), [gaitMaterial]);
+
+  const gesture = useMemo(
+    () =>
+      createClickGesture((_, button) => {
+        const store = useWorldStore.getState();
+        if (button === LEFT_BUTTON && relation === "own") store.selectArmy(armyId);
+        if (button === RIGHT_BUTTON && store.selectedArmyId && store.selectedArmyId !== armyId) orderSelectedArmyToChase(armyId);
+      }),
+    [armyId, relation],
+  );
+
+  useFrame(({ clock }, delta) => {
+    const army = useWorldStore.getState().snapshot?.armies[armyId];
+    const g = root.current;
+    const b = body.current;
+    if (!army || !g || !b) return;
+
+    const m = motion.current;
+    if (!m.ready) {
+      Object.assign(m, { ready: true, x: army.x, z: army.z, heading: army.heading });
+    }
+    const dx = army.x - m.x;
+    const dz = army.z - m.z;
+    const k = Math.min(1, delta * POSITION_SMOOTHING);
+    m.x += dx * k;
+    m.z += dz * k;
+    m.heading += shortestAngle(m.heading, army.heading) * Math.min(1, delta * HEADING_SMOOTHING);
+
+    const groundY = groundAt(m.x, m.z);
+    g.position.set(m.x, groundY, m.z);
+    b.rotation.y = m.heading;
+
+    const t = clock.elapsedTime;
+    const settling = Math.abs(dx) + Math.abs(dz) > 0.02;
+    const walking = army.moving && !(army.fighting && (army.siegeTargetId || army.chaseTargetId));
+    m.gait += ((walking || settling ? 1 : 0) - m.gait) * Math.min(1, delta * 5);
+    const freq = GAIT_FREQUENCY[unit];
+    const gait = neutral.current ? gaitUniformsOf(neutral.current.material) : null;
+    if (gait) {
+      gait.uGaitAmp.value = m.gait;
+      gait.uGaitFreq.value = freq;
+    }
+    const count = Math.min(visibleCount, slots.length);
+
+    if (m.gait > 0.01 || army.fighting || m.drawnCount !== count) {
+      const cos = Math.cos(m.heading);
+      const sin = Math.sin(m.heading);
+      const mounted = unit === "cavalry";
+      for (let i = 0; i < count; i++) {
+        const [ox, oz] = slots[i];
+        const wx = m.x + ox * cos + oz * sin;
+        const wz = m.z - ox * sin + oz * cos;
+        // Même phase que le balancement des jambes dans le vertex shader (gl_InstanceID × 1,93).
+        const stride = Math.sin(t * freq + i * 1.93);
+        const bob = Math.abs(stride) * m.gait * (mounted ? 0.16 : 0.06) * FIGURE_SCALE;
+        const lunge = army.fighting ? Math.max(0, Math.sin(t * 7 + i * 2.3)) * (mounted ? 0.6 : 0.35) * FIGURE_SCALE : 0;
+        dummy.position.set(ox, groundAt(wx, wz) - groundY + bob, oz + lunge);
+        dummy.rotation.set(
+          mounted ? stride * 0.07 * m.gait : 0,
+          ((i * 0.37) % 0.3) - 0.15,
+          mounted ? 0 : stride * 0.05 * m.gait,
+        );
+        dummy.scale.setScalar(FIGURE_SCALE);
+        dummy.updateMatrix();
+        primary.current?.setMatrixAt(i, dummy.matrix);
+        secondary.current?.setMatrixAt(i, dummy.matrix);
+        neutral.current?.setMatrixAt(i, dummy.matrix);
+      }
+      for (const mesh of [primary.current, secondary.current, neutral.current]) {
+        if (!mesh) continue;
+        mesh.count = count;
+        mesh.instanceMatrix.needsUpdate = true;
+        mesh.computeBoundingSphere();
+      }
+      m.drawnCount = count;
+    }
+
+    if (flag.current) flag.current.rotation.y = Math.sin(t * 2 + phase) * 0.25;
+
+    if (bar.current) {
+      bar.current.scale.x = Math.max(0.001, army.count / size);
+      const flash = army.fighting ? 0.5 + 0.5 * Math.sin(t * 16) : 0;
+      bar.current.material.color.set(RELATION_COLORS[relation]).lerp(white, flash * 0.6);
+    }
+
+    if (ring.current) {
+      const material = ring.current.material as THREE.MeshBasicMaterial;
+      material.opacity = 0.65 + 0.3 * Math.sin(t * 5);
+    }
+  });
+
+  return (
+    <group
+      ref={root}
+      onPointerDown={gesture.onPointerDown}
+      onPointerUp={gesture.onPointerUp}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        document.body.style.cursor = relation === "own" ? "pointer" : "crosshair";
+      }}
+      onPointerOut={() => {
+        document.body.style.cursor = "";
+      }}
+    >
+      <group ref={body}>
+        <instancedMesh ref={primary} args={[kit.primary, getHouseMaterial(house.primaryColor), size]} castShadow frustumCulled={false} />
+        <instancedMesh ref={secondary} args={[kit.secondary, getHouseMaterial(house.secondaryColor), size]} castShadow frustumCulled={false} />
+        <instancedMesh ref={neutral} args={[kit.neutral, gaitMaterial.material, size]} castShadow frustumCulled={false} />
+
+        {/* Étendard du régiment */}
+        <mesh position={[0, POLE_HEIGHT / 2, rear]} castShadow>
+          <cylinderGeometry args={[0.06, 0.06, POLE_HEIGHT, 5]} />
+          <meshStandardMaterial color="#3a2a1a" />
+        </mesh>
+        <mesh ref={flag} position={[0, POLE_HEIGHT - 0.85, rear]}>
+          <planeGeometry args={[2.4, 1.5]} />
+          <meshStandardMaterial map={getSharedBannerTexture(house)} side={THREE.DoubleSide} roughness={0.85} />
+        </mesh>
+
+        {/* Volume de clic invisible : plus facile à viser que les figurines. */}
+        <mesh position={[0, 1.6, 0]}>
+          <cylinderGeometry args={[radius, radius, 3.2, 16]} />
+          <meshBasicMaterial transparent opacity={0} depthWrite={false} />
+        </mesh>
+      </group>
+
+      {selected && (
+        <mesh ref={ring} rotation-x={-Math.PI / 2} position-y={0.3} renderOrder={10}>
+          <ringGeometry args={[radius, radius + 0.6, 48]} />
+          <meshBasicMaterial color="#ffd166" transparent depthTest={false} toneMapped={false} />
+        </mesh>
+      )}
+
+      <StrengthBar barRef={bar} relation={relation} height={POLE_HEIGHT + 1.2} />
+    </group>
+  );
+}
+
+const barGeometry = new THREE.PlaneGeometry(BAR_WIDTH, 0.45).translate(BAR_WIDTH / 2, 0, 0);
+
+interface StrengthBarProps {
+  barRef: RefObject<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | null>;
+  relation: Relation;
+  height: number;
+}
+
+function StrengthBar({ barRef, relation, height }: StrengthBarProps) {
+  return (
+    <Billboard position={[0, height, 0]}>
+      <mesh renderOrder={5}>
+        <planeGeometry args={[BAR_WIDTH + 0.3, 0.75]} />
+        <meshBasicMaterial color="#0b0b0b" transparent opacity={0.75} depthWrite={false} />
+      </mesh>
+      <mesh ref={barRef} geometry={barGeometry} position={[-BAR_WIDTH / 2, 0, 0.01]} renderOrder={6}>
+        <meshBasicMaterial color={RELATION_COLORS[relation]} toneMapped={false} />
+      </mesh>
+    </Billboard>
+  );
+}

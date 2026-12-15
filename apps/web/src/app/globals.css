@@ -1,0 +1,116 @@
+@import "tailwindcss";
+
+:root {
+  --background: #12141a;
+  --foreground: #e8dcc0;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-geist-sans);
+  --font-display: var(--font-cinzel);
+
+  --animate-frost: frost-pulse 2.4s ease-in-out infinite;
+
+  @keyframes frost-pulse {
+    0%,
+    100% {
+      box-shadow: 0 0 10px rgba(125, 196, 255, 0.25), 0 6px 18px rgba(0, 0, 0, 0.5);
+    }
+    50% {
+      box-shadow: 0 0 26px rgba(160, 215, 255, 0.6), 0 6px 18px rgba(0, 0, 0, 0.5);
+    }
+  }
+
+  --animate-betrayal-flash: betrayal-flash 4.5s ease-out forwards;
+  --animate-betrayal-shake: betrayal-shake 4.5s ease-out forwards;
+
+  @keyframes betrayal-flash {
+    0% {
+      opacity: 0;
+    }
+    4% {
+      opacity: 1;
+    }
+    10% {
+      opacity: 0.55;
+    }
+    16% {
+      opacity: 1;
+    }
+    70% {
+      opacity: 0.8;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes betrayal-shake {
+    0% {
+      opacity: 0;
+      transform: scale(1.6);
+    }
+    5% {
+      opacity: 1;
+      transform: scale(1) translate(-6px, 3px);
+    }
+    8% {
+      transform: translate(5px, -4px);
+    }
+    11% {
+      transform: translate(-4px, -2px);
+    }
+    14% {
+      transform: translate(3px, 3px);
+    }
+    17%,
+    75% {
+      opacity: 1;
+      transform: translate(0, 0);
+    }
+    100% {
+      opacity: 0;
+      transform: translate(0, 0);
+    }
+  }
+
+  --animate-succession-veil: succession-veil 6s ease-out forwards;
+  --animate-succession-rise: succession-rise 6s ease-out forwards;
+
+  @keyframes succession-veil {
+    0% {
+      opacity: 0;
+    }
+    10%,
+    80% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+    }
+  }
+
+  @keyframes succession-rise {
+    0% {
+      opacity: 0;
+      transform: translateY(18px);
+    }
+    12%,
+    82% {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    100% {
+      opacity: 0;
+      transform: translateY(-8px);
+    }
+  }
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}

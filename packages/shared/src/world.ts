@@ -1,0 +1,220 @@
+import { BONUS_OPTIONS, PRESET_HOUSES, SEAT_IDS, SIGIL_IDS, type House, type SeatId } from "./houses";
+import { SEATS } from "./map";
+import type { ResourceAmounts } from "./resources";
+import { UNIT_TYPES, type UnitType } from "./units";
+
+export type LordKind = "player" | "ai";
+
+/** Maison présente sur la carte : joueur connecté ou seigneur IA d'un château libre. */
+export interface Lord {
+  id: string;
+  kind: LordKind;
+  house: House;
+  seatId: SeatId;
+  resources: ResourceAmounts;
+  /** Fin du statut Parjure (temps de jeu), 0 si aucun. */
+  oathbreakerUntilMs: number;
+  /** Fin du bonus d'attaque du traître (temps de jeu), 0 si aucun. */
+  frenzyUntilMs: number;
+  starving: boolean;
+  /** Héritier en exil : plus aucun château, un campement mobile à la place. */
+  exiled: boolean;
+  campX: number;
+  campZ: number;
+}
+
+export interface Castle {
+  id: SeatId;
+  ownerId: string;
+  hp: number;
+  maxHp: number;
+  besieged: boolean;
+}
+
+export interface Army {
+  id: string;
+  ownerId: string;
+  unit: UnitType;
+  /** Soldats restants (fractionnaire pendant les combats). */
+  count: number;
+  x: number;
+  z: number;
+  moving: boolean;
+  targetX: number;
+  targetZ: number;
+  /** Orientation en radians autour de Y. */
+  heading: number;
+  fighting: boolean;
+  /** Château visé par un ordre de siège ("" si aucun). */
+  siegeTargetId: string;
+  /** Régiment poursuivi ("" si aucun). */
+  chaseTargetId: string;
+  /** Cible frappée au dernier tick : id de régiment ou « castle:<siège> » ("" si aucune). */
+  engagedId: string;
+  besieging: boolean;
+}
+
+export type TreatyStatus = "pending" | "active";
+
+export interface Treaty {
+  id: string;
+  proposerId: string;
+  targetId: string;
+  status: TreatyStatus;
+  /** Création (pending) ou signature (active), en temps de jeu. */
+  sinceMs: number;
+}
+
+export interface WorldSnapshot {
+  gameTimeMs: number;
+  timeScale: number;
+  lords: Record<string, Lord>;
+  armies: Record<string, Army>;
+  treaties: Record<string, Treaty>;
+  castles: Record<string, Castle>;
+}
+
+export type Command =
+  | { type: "recruit"; unit: UnitType }
+  | { type: "move"; armyId: string; x: number; z: number }
+  | { type: "siege"; armyId: string; castleId: SeatId }
+  | { type: "chase"; armyId: string; targetArmyId: string }
+  | { type: "moveCamp"; armyId: string }
+  | { type: "proposePact"; targetId: string }
+  | { type: "respondPact"; treatyId: string; accept: boolean }
+  | { type: "betray"; treatyId: string }
+  | { type: "setTimeScale"; timeScale: number };
+
+export type NoticeTone = "info" | "success" | "error";
+
+export type WorldEvent =
+  | { type: "notice"; to: string; tone: NoticeTone; message: string }
+  | { type: "pactProposed"; treatyId: string; proposerId: string; targetId: string }
+  | { type: "pactFormed"; a: string; b: string }
+  | { type: "pactRefused"; proposerId: string; targetId: string; reason: string }
+  | { type: "betrayal"; betrayerId: string; victimId: string }
+  | { type: "armyDestroyed"; armyId: string; ownerId: string; killerId: string | null; bounty: number }
+  | { type: "famine"; lordId: string }
+  | { type: "siegeStarted"; castleId: SeatId; attackerId: string; ownerId: string }
+  | { type: "castleCaptured"; castleId: SeatId; fromId: string; toId: string }
+  | { type: "lordFallen"; lordId: string; killerId: string; campX: number; campZ: number }
+  | { type: "lordEliminated"; lordId: string; houseName: string; killerId: string }
+  | { type: "heirRestored"; lordId: string; castleId: SeatId }
+  | { type: "offensive"; attackerId: string; targetLordId: string }
+  | { type: "crowned"; lordId: string };
+
+export function castlesOf(castles: Record<string, Castle>, lordId: string): Castle[] {
+  return SEAT_IDS.map((id) => castles[id]).filter((c): c is Castle => c?.ownerId === lordId);
+}
+
+/** Château principal : le siège ancestral s'il est tenu, sinon le premier conquis. */
+export function capitalOf(snapshot: Pick<WorldSnapshot, "castles">, lord: Lord): Castle | null {
+  const ancestral = snapshot.castles[lord.seatId];
+  if (ancestral?.ownerId === lord.id) return ancestral;
+  return castlesOf(snapshot.castles, lord.id)[0] ?? null;
+}
+
+/** Point d'ancrage d'une Maison sur la carte : son château principal ou son campement. */
+export function lordAnchor(snapshot: Pick<WorldSnapshot, "castles">, lord: Lord): { x: number; z: number; castleId: SeatId | null } {
+  const capital = capitalOf(snapshot, lord);
+  if (capital) return { ...SEATS[capital.id], castleId: capital.id };
+  return { x: lord.campX, z: lord.campZ, castleId: null };
+}
+
+export function findTreatyBetween(treaties: Record<string, Treaty>, a: string, b: string): Treaty | undefined {
+  return Object.values(treaties).find(
+    (t) => (t.proposerId === a && t.targetId === b) || (t.proposerId === b && t.targetId === a),
+  );
+}
+
+export function treatyPartner(treaty: Treaty, lordId: string): string {
+  return treaty.proposerId === lordId ? treaty.targetId : treaty.proposerId;
+}
+
+/* ---------- Validation des entrées réseau (jamais de confiance envers le client) ---------- */
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+const isFiniteNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const isId = (v: unknown): v is string => typeof v === "string" && v.length > 0 && v.length <= 64;
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+export function parseCommand(input: unknown): Command | null {
+  if (!isRecord(input)) return null;
+  switch (input.type) {
+    case "recruit":
+      return UNIT_TYPES.includes(input.unit as UnitType) ? { type: "recruit", unit: input.unit as UnitType } : null;
+    case "move":
+      return isId(input.armyId) && isFiniteNumber(input.x) && isFiniteNumber(input.z)
+        ? { type: "move", armyId: input.armyId, x: input.x, z: input.z }
+        : null;
+    case "proposePact":
+      return isId(input.targetId) ? { type: "proposePact", targetId: input.targetId } : null;
+    case "respondPact":
+      return isId(input.treatyId) && typeof input.accept === "boolean"
+        ? { type: "respondPact", treatyId: input.treatyId, accept: input.accept }
+        : null;
+    case "siege":
+      return isId(input.armyId) && SEAT_IDS.includes(input.castleId as SeatId)
+        ? { type: "siege", armyId: input.armyId, castleId: input.castleId as SeatId }
+        : null;
+    case "chase":
+      return isId(input.armyId) && isId(input.targetArmyId)
+        ? { type: "chase", armyId: input.armyId, targetArmyId: input.targetArmyId }
+        : null;
+    case "moveCamp":
+      return isId(input.armyId) ? { type: "moveCamp", armyId: input.armyId } : null;
+    case "betray":
+      return isId(input.treatyId) ? { type: "betray", treatyId: input.treatyId } : null;
+    case "setTimeScale":
+      return isFiniteNumber(input.timeScale) ? { type: "setTimeScale", timeScale: input.timeScale } : null;
+    default:
+      return null;
+  }
+}
+
+function cleanText(value: unknown, max: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/[\u0000-\u001f]/g, "").trim();
+  return text.length > 0 && text.length <= max ? text : null;
+}
+
+/** Une Maison prédéfinie est reprise telle quelle ; une Maison personnalisée est vérifiée champ par champ. */
+export function sanitizeHouse(input: unknown): House | null {
+  if (!isRecord(input)) return null;
+
+  if (input.isCustom !== true) {
+    const preset = PRESET_HOUSES.find((h) => h.id === input.id);
+    return preset ? { ...preset } : null;
+  }
+
+  const name = cleanText(input.name, 24);
+  const motto = cleanText(input.motto, 48);
+  const bonus = BONUS_OPTIONS.find((b) => JSON.stringify(b) === JSON.stringify(input.bonus));
+  if (
+    !name ||
+    name.length < 2 ||
+    !motto ||
+    !isId(input.id) ||
+    typeof input.primaryColor !== "string" ||
+    !HEX_COLOR.test(input.primaryColor) ||
+    typeof input.secondaryColor !== "string" ||
+    !HEX_COLOR.test(input.secondaryColor) ||
+    !SIGIL_IDS.includes(input.sigil as House["sigil"]) ||
+    !SEAT_IDS.includes(input.seatId as SeatId) ||
+    !bonus
+  ) {
+    return null;
+  }
+
+  return {
+    id: input.id,
+    name,
+    motto,
+    primaryColor: input.primaryColor,
+    secondaryColor: input.secondaryColor,
+    sigil: input.sigil as House["sigil"],
+    bonus,
+    seatId: input.seatId as SeatId,
+    isCustom: true,
+  };
+}

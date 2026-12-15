@@ -1,0 +1,91 @@
+import { schema, t, type SchemaType } from "@colyseus/schema";
+
+export const ResourcesState = schema(
+  {
+    // float64 : les stocks s'accumulent par fractions (0,25 Influence/tick…).
+    gold: t.float64(),
+    food: t.float64(),
+    steel: t.float64(),
+    influence: t.float64(),
+  },
+  "ResourcesState",
+);
+export type ResourcesState = SchemaType<typeof ResourcesState>;
+
+export const LordState = schema(
+  {
+    id: t.string(),
+    kind: t.string(),
+    /** La Maison (unions de bonus comprises) change rarement : sérialisée en JSON. */
+    houseJson: t.string(),
+    seatId: t.string(),
+    resources: ResourcesState,
+    oathbreakerUntilMs: t.number(),
+    frenzyUntilMs: t.number(),
+    starving: t.boolean(),
+    exiled: t.boolean(),
+    campX: t.number(),
+    campZ: t.number(),
+  },
+  "LordState",
+);
+export type LordState = SchemaType<typeof LordState>;
+
+export const ArmyState = schema(
+  {
+    id: t.string(),
+    ownerId: t.string(),
+    unit: t.string(),
+    count: t.number(),
+    x: t.number(),
+    z: t.number(),
+    moving: t.boolean(),
+    targetX: t.number(),
+    targetZ: t.number(),
+    heading: t.number(),
+    fighting: t.boolean(),
+    siegeTargetId: t.string(),
+    chaseTargetId: t.string(),
+    engagedId: t.string(),
+    besieging: t.boolean(),
+  },
+  "ArmyState",
+);
+export type ArmyState = SchemaType<typeof ArmyState>;
+
+export const CastleState = schema(
+  {
+    id: t.string(),
+    ownerId: t.string(),
+    hp: t.number(),
+    maxHp: t.number(),
+    besieged: t.boolean(),
+  },
+  "CastleState",
+);
+export type CastleState = SchemaType<typeof CastleState>;
+
+export const TreatyState = schema(
+  {
+    id: t.string(),
+    proposerId: t.string(),
+    targetId: t.string(),
+    status: t.string(),
+    sinceMs: t.number(),
+  },
+  "TreatyState",
+);
+export type TreatyState = SchemaType<typeof TreatyState>;
+
+export const WorldState = schema(
+  {
+    gameTimeMs: t.number(),
+    timeScale: t.number(),
+    lords: t.map(LordState),
+    armies: t.map(ArmyState),
+    treaties: t.map(TreatyState),
+    castles: t.map(CastleState),
+  },
+  "WorldState",
+);
+export type WorldState = SchemaType<typeof WorldState>;

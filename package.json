@@ -1,0 +1,21 @@
+{
+  "name": "westeros-realms",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n web,server -c yellow,cyan \"npm run dev -w web\" \"npm run dev -w server\"",
+    "dev:web": "npm run dev -w web",
+    "dev:server": "npm run dev -w server",
+    "build": "npm run build -w server && npm run build -w web",
+    "start": "concurrently -n web,server -c yellow,cyan \"npm run start -w web\" \"npm run start -w server\"",
+    "typecheck": "tsc --noEmit -p packages/shared && npm run typecheck -w server && tsc --noEmit -p apps/web",
+    "lint": "npm run lint -w web"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}
