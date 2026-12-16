@@ -8,7 +8,7 @@ const Key = ({ children }: { children: string }) => (
 export function EmbodiedHint() {
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-4 z-50 flex justify-center">
-      <div className="flex items-center gap-4 rounded-[3px] border border-[#6b5434]/70 bg-black/55 px-4 py-2 text-[11px] text-stone-200 backdrop-blur-[2px]">
+      <div className="flex max-w-[96%] flex-wrap items-center justify-center gap-x-4 gap-y-1 rounded-[3px] border border-[#6b5434]/70 bg-black/55 px-4 py-2 text-[11px] text-stone-200 backdrop-blur-[2px]">
         <span className="font-display tracking-[0.3em] text-amber-200">VUE INCARNÉE</span>
         <span className="flex items-center gap-1">
           <Key>Z</Key>
@@ -23,6 +23,9 @@ export function EmbodiedHint() {
         </span>
         <span className="flex items-center gap-1">
           <Key>F</Key> charger
+        </span>
+        <span className="flex items-center gap-1">
+          <Key>G</Key> suite : appeler / renvoyer
         </span>
         <span>Molette : recul</span>
         <span className="flex items-center gap-1">

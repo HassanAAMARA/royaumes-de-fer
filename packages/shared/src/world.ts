@@ -1,3 +1,4 @@
+import { ARMY_ROLES, type ArmyRole } from "./escort";
 import { BONUS_OPTIONS, PRESET_HOUSES, SEAT_IDS, SIGIL_IDS, type House, type SeatId } from "./houses";
 import {
   LORD_AURA_RADIUS,
@@ -58,6 +59,8 @@ export interface Hero {
   respawnAtMs: number;
   /** 1 pour le Seigneur fondateur, puis +1 à chaque héritier. */
   generation: number;
+  /** Cible frappée au dernier tick : id de régiment, « hero:<id> » ou « castle:<siège> » ("" si aucune). */
+  engagedId: string;
 }
 
 export interface Castle {
@@ -89,6 +92,8 @@ export interface Army {
   /** Cible frappée au dernier tick : id de régiment ou « castle:<siège> » ("" si aucune). */
   engagedId: string;
   besieging: boolean;
+  /** Garde du château (défaut) ou suite du Seigneur (4 régiments au plus). */
+  role: ArmyRole;
 }
 
 export type TreatyStatus = "pending" | "active";
@@ -126,6 +131,14 @@ export type Command =
   | { type: "heroMove"; x: number; z: number }
   /** Vue incarnée : direction de marche continue (0, 0 = arrêt). */
   | { type: "heroSteer"; dx: number; dz: number }
+  /** Le Seigneur charge une cible (régiment, « hero:<id> » ou « castle:<siège> ») ; "" annule la charge. Sa suite l'imite. */
+  | { type: "heroCharge"; targetId: string }
+  /** Change la mission d'un régiment : suivre le Seigneur (4 au plus) ou garder le château. */
+  | { type: "setRole"; armyId: string; role: ArmyRole }
+  /** Appelle en escorte les régiments proches du Seigneur (dans la limite de 4). */
+  | { type: "callEscort" }
+  /** Renvoie toute la suite défendre le château. */
+  | { type: "dismissEscort" }
   | { type: "councilChoice"; councilId: string; choice: 0 | 1 };
 
 export type NoticeTone = "info" | "success" | "error";
@@ -228,6 +241,16 @@ export function parseCommand(input: unknown): Command | null {
       if (length < 1e-3) return { type: "heroSteer", dx: 0, dz: 0 };
       return { type: "heroSteer", dx: input.dx / length, dz: input.dz / length };
     }
+    case "heroCharge":
+      return typeof input.targetId === "string" && input.targetId.length <= 64 ? { type: "heroCharge", targetId: input.targetId } : null;
+    case "setRole":
+      return isId(input.armyId) && ARMY_ROLES.includes(input.role as ArmyRole)
+        ? { type: "setRole", armyId: input.armyId, role: input.role as ArmyRole }
+        : null;
+    case "callEscort":
+      return { type: "callEscort" };
+    case "dismissEscort":
+      return { type: "dismissEscort" };
     case "councilChoice":
       return isId(input.councilId) && (input.choice === 0 || input.choice === 1)
         ? { type: "councilChoice", councilId: input.councilId, choice: input.choice }

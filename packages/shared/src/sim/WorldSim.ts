@@ -35,6 +35,20 @@ import {
   getUpkeepPerTick,
   subtractCost,
 } from "../economy";
+import {
+  ESCORT_CALL_RADIUS,
+  ESCORT_CATCHUP_DISTANCE,
+  ESCORT_CATCHUP_SPEED,
+  ESCORT_FOCUS_GRACE_MS,
+  ESCORT_REPATH_DISTANCE,
+  ESCORT_REPATH_INTERVAL_MS,
+  ESCORT_REST_DISTANCE,
+  ESCORT_SLOTS,
+  GARRISON_ENGAGE_RADIUS,
+  GARRISON_LEASH_RADIUS,
+  MAX_ESCORT_ARMIES,
+  type ArmyRole,
+} from "../escort";
 import { getPresetHouseForSeat, SEAT_IDS, type House, type SeatId } from "../houses";
 import {
   armySpeedMultiplier,
@@ -44,6 +58,7 @@ import {
   HERO_RANGE,
   HERO_REGEN_PER_TICK,
   HERO_RESPAWN_MS,
+  HERO_SIEGE_DAMAGE_PER_TICK,
   HERO_SPEED,
   HERO_STEER_TIMEOUT_MS,
   heroDisplayName,
@@ -139,6 +154,27 @@ interface AiBrain {
 
 type AiTarget = { kind: "army"; id: string; lordId: string } | { kind: "castle"; id: SeatId; lordId: string };
 
+/** Cible d'un assaut du Seigneur : id de régiment, « hero:<id> » ou « castle:<siège> ». */
+interface AttackTarget {
+  id: string;
+  kind: "army" | "hero" | "castle";
+  x: number;
+  z: number;
+}
+
+interface Threat {
+  id: string;
+  x: number;
+  z: number;
+}
+
+/** Sortie d'une garnison contre un ennemi qui approche des murs, puis retour au poste (`home`). */
+interface GarrisonDuty {
+  targetId: string;
+  home: Point;
+  returning: boolean;
+}
+
 /**
  * Simulation autoritaire du monde, sans dépendance réseau ni rendu.
  * Exécutée par le serveur Colyseus (source de vérité) ou localement en mode solo.
@@ -155,6 +191,14 @@ export class WorldSim {
   /** Direction de marche continue des Seigneurs en vue incarnée. */
   private readonly steering = new Map<string, { dx: number; dz: number; untilMs: number }>();
   private readonly recentDilemmas = new Map<string, string[]>();
+  /** Charge en cours des Seigneurs (clé : id du Seigneur) : la cible que leur suite attaque aussi. */
+  private readonly charges = new Map<string, string>();
+  /** Dernière cible du Seigneur et fin du délai de grâce pendant lequel sa suite la garde en ligne de mire. */
+  private readonly focus = new Map<string, { id: string; untilMs: number }>();
+  /** Garnisons sorties au-devant d'un ennemi (clé : id du régiment). */
+  private readonly duties = new Map<string, GarrisonDuty>();
+  /** Dernier recalcul de trajet de chaque régiment de la suite (temps de jeu). */
+  private readonly escortRepaths = new Map<string, number>();
   private campSites: Point[] | null = null;
   private frozen = false;
   private crownedLordId: string | null = null;
@@ -243,19 +287,30 @@ export class WorldSim {
         return this.recruit(lord, command.unit);
       case "move": {
         const army = this.ownArmy(lord, command.armyId);
-        if (army) this.orderMove(army, command.x, command.z);
+        if (army && this.orderMove(army, command.x, command.z)) this.takeManualControl(army);
         return;
       }
       case "siege": {
         const army = this.ownArmy(lord, command.armyId);
-        if (army) this.orderSiege(army, command.castleId);
+        if (army && this.orderSiege(army, command.castleId)) this.takeManualControl(army);
         return;
       }
       case "chase": {
         const army = this.ownArmy(lord, command.armyId);
-        if (army) this.orderChase(army, command.targetArmyId);
+        if (army && this.orderChase(army, command.targetArmyId)) this.takeManualControl(army);
         return;
       }
+      case "setRole": {
+        const army = this.ownArmy(lord, command.armyId);
+        if (army) this.setRole(lord, army, command.role);
+        return;
+      }
+      case "callEscort":
+        return this.callEscort(lord);
+      case "dismissEscort":
+        return this.dismissEscort(lord);
+      case "heroCharge":
+        return this.orderHeroCharge(lord, command.targetId);
       case "moveCamp":
         return this.moveCamp(lord, command.armyId);
       case "proposePact":
@@ -296,6 +351,7 @@ export class WorldSim {
     const path = nav.findPath([hero.x, hero.z], [tx, tz], this.frozen);
     if (!path) return this.notice(lord.id, "error", "Aucun chemin praticable jusque-là.");
     this.steering.delete(hero.id);
+    this.charges.delete(hero.id);
     this.paths.set(heroTargetId(hero.id), path);
     hero.targetX = tx;
     hero.targetZ = tz;
@@ -311,7 +367,105 @@ export class WorldSim {
       return;
     }
     this.paths.delete(heroTargetId(hero.id));
+    // Reprendre la main au clavier interrompt la charge : la suite ne suit plus que les pas du Seigneur.
+    this.charges.delete(hero.id);
     this.steering.set(hero.id, { dx, dz, untilMs: this.state.gameTimeMs + HERO_STEER_TIMEOUT_MS * this.state.timeScale });
+  }
+
+  /** Le Seigneur fonce sur une cible ; sa suite l'attaquera aussi (voir `runEscorts`). "" annule la charge. */
+  private orderHeroCharge(lord: Lord, targetId: string) {
+    const hero = this.livingHero(lord);
+    if (!hero) return;
+    if (targetId === "") {
+      if (this.charges.delete(hero.id) && !this.steering.has(hero.id)) this.haltHero(hero);
+      return;
+    }
+    const target = this.attackTarget(lord.id, targetId);
+    if (!target) return this.notice(lord.id, "error", "Cette cible n'est pas un ennemi.");
+    this.steering.delete(hero.id);
+    this.charges.set(hero.id, target.id);
+    this.advanceCharge(hero, target, true);
+  }
+
+  private haltHero(hero: Hero) {
+    this.paths.delete(heroTargetId(hero.id));
+    hero.moving = false;
+    hero.targetX = hero.x;
+    hero.targetZ = hero.z;
+  }
+
+  /** Régiment, Seigneur ou château ennemi désigné par son identifiant ; null s'il n'existe plus ou n'est pas hostile. */
+  private attackTarget(ownerId: string, id: string): AttackTarget | null {
+    if (id.startsWith("castle:")) {
+      const castle = this.state.castles[id.slice("castle:".length)];
+      if (!castle || !this.areHostile(ownerId, castle.ownerId)) return null;
+      return { id, kind: "castle", x: SEATS[castle.id].x, z: SEATS[castle.id].z };
+    }
+    if (id.startsWith("hero:")) {
+      const hero = this.state.heroes[id.slice("hero:".length)];
+      if (!hero?.alive || !this.areHostile(ownerId, hero.ownerId)) return null;
+      return { id, kind: "hero", x: hero.x, z: hero.z };
+    }
+    const army = this.state.armies[id];
+    if (!army || !this.areHostile(ownerId, army.ownerId)) return null;
+    return { id, kind: "army", x: army.x, z: army.z };
+  }
+
+  /** Distance au centre de la cible à partir de laquelle le Seigneur est au contact. */
+  private chargeReach(target: AttackTarget) {
+    return target.kind === "castle" ? CASTLE_RADIUS + HERO_RANGE * 0.7 : HERO_RANGE * 0.7;
+  }
+
+  /** Dirige le Seigneur vers sa cible ; le trajet n'est recalculé que si la cible a bougé (ou `force`). */
+  private advanceCharge(hero: Hero, target: AttackTarget, force = false) {
+    const reach = this.chargeReach(target);
+    if (Math.hypot(target.x - hero.x, target.z - hero.z) <= reach) {
+      if (hero.moving) this.haltHero(hero);
+      return;
+    }
+    let goal: Point = [target.x, target.z];
+    if (target.kind === "castle") {
+      const d = Math.hypot(hero.x - target.x, hero.z - target.z) || 1;
+      const radius = CASTLE_RADIUS + HERO_RANGE * 0.6;
+      goal = [target.x + ((hero.x - target.x) / d) * radius, target.z + ((hero.z - target.z) / d) * radius];
+    }
+    const dest = getNavGrid().nearestPassable(goal[0], goal[1], this.frozen);
+    if (!dest) return this.cancelCharge(hero, "Aucun chemin praticable jusqu'à cette cible.");
+    const key = heroTargetId(hero.id);
+    const moved = Math.hypot(dest[0] - hero.targetX, dest[1] - hero.targetZ) > CHASE_REPATH_DISTANCE;
+    // Un château ne bouge pas : le point d'attaque se recalcule seulement si le Seigneur a cessé d'avancer.
+    if (!force && hero.moving && this.paths.has(key) && !moved) return;
+    if (!force && target.kind === "castle" && hero.moving) return;
+    const path = getNavGrid().findPath([hero.x, hero.z], dest, this.frozen);
+    if (!path) return this.cancelCharge(hero, "Aucun chemin praticable jusqu'à cette cible.");
+    this.paths.set(key, path);
+    hero.targetX = dest[0];
+    hero.targetZ = dest[1];
+    hero.moving = true;
+  }
+
+  private cancelCharge(hero: Hero, reason: string) {
+    this.charges.delete(hero.id);
+    this.haltHero(hero);
+    this.notice(hero.ownerId, "error", reason);
+  }
+
+  /** Charges en cours : le Seigneur poursuit sa cible, ou l'abandonne si elle a disparu ou changé de camp. */
+  private runCharges() {
+    for (const [heroId, targetId] of this.charges) {
+      const hero = this.state.heroes[heroId];
+      if (!hero?.alive || this.steering.has(heroId)) {
+        this.charges.delete(heroId);
+        continue;
+      }
+      const target = this.attackTarget(hero.ownerId, targetId);
+      if (!target) {
+        this.charges.delete(heroId);
+        this.haltHero(hero);
+        continue;
+      }
+      this.advanceCharge(hero, target);
+    }
   }
 
   private spawnHero(lord: Lord) {
@@ -332,9 +486,12 @@ export class WorldSim {
       alive: true,
       respawnAtMs: 0,
       generation: previous?.generation ?? 1,
+      engagedId: "",
     };
     this.paths.delete(heroTargetId(lord.id));
     this.steering.delete(lord.id);
+    this.charges.delete(lord.id);
+    this.focus.delete(lord.id);
   }
 
   /** Devant la porte du château principal, ou au cœur du campement d'exil. */
@@ -362,10 +519,15 @@ export class WorldSim {
       hp: 0,
       moving: false,
       fighting: false,
+      engagedId: "",
       respawnAtMs: this.state.gameTimeMs + HERO_RESPAWN_MS,
     });
     this.paths.delete(heroTargetId(hero.id));
     this.steering.delete(hero.id);
+    this.charges.delete(hero.id);
+    this.focus.delete(hero.id);
+    // Sans Seigneur à suivre, la suite regagne le château.
+    this.dismissEscort(lord, "Le Seigneur est tombé : sa suite regagne le château.");
     this.events.push({
       type: "heroFallen",
       lordId: lord.id,
@@ -456,6 +618,254 @@ export class WorldSim {
     return army && army.ownerId === lord.id ? army : null;
   }
 
+  /* ------------------------------ Suite du Seigneur et garnison ------------------------------ */
+
+  /** La suite du Seigneur, dans un ordre stable (c'est lui qui attribue les emplacements). */
+  private escortsOf(lordId: string) {
+    return this.armiesOf(lordId)
+      .filter((a) => a.role === "escort")
+      .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  }
+
+  /** Un ordre direct du joueur reprend le régiment en main : il quitte la suite et ne sort plus de lui-même. */
+  private takeManualControl(army: Army) {
+    this.duties.delete(army.id);
+    this.escortRepaths.delete(army.id);
+    if (army.role !== "escort") return;
+    army.role = "garrison";
+    this.notice(army.ownerId, "info", `${UNITS[army.unit].label} : le régiment quitte la suite du Seigneur et obéit à vos ordres.`);
+  }
+
+  private setRole(lord: Lord, army: Army, role: ArmyRole) {
+    if (role === "garrison") return this.sendToPost(lord, army);
+    if (army.role === "escort") return;
+    if (!this.livingHero(lord)) return this.notice(lord.id, "error", "Votre Seigneur est tombé : nul ne peut le suivre pour l'instant.");
+    if (this.escortsOf(lord.id).length >= MAX_ESCORT_ARMIES) {
+      return this.notice(lord.id, "error", `La suite du Seigneur est au complet (${MAX_ESCORT_ARMIES} régiments) : renvoyez-en un au château d'abord.`);
+    }
+    this.enlist(army);
+    this.notice(lord.id, "success", `${UNITS[army.unit].label} : le régiment suit désormais le Seigneur.`);
+  }
+
+  private enlist(army: Army) {
+    army.role = "escort";
+    army.siegeTargetId = "";
+    army.chaseTargetId = "";
+    army.besieging = false;
+    this.duties.delete(army.id);
+    this.escortRepaths.delete(army.id);
+  }
+
+  /** Le régiment redevient garde du château et marche jusqu'à un poste libre devant la porte. */
+  private sendToPost(lord: Lord, army: Army) {
+    army.role = "garrison";
+    army.siegeTargetId = "";
+    army.chaseTargetId = "";
+    army.besieging = false;
+    this.duties.delete(army.id);
+    this.escortRepaths.delete(army.id);
+    const post = this.freePost(lord, army);
+    if (!post || !this.travel(army, post, true)) this.stop(army);
+  }
+
+  /** Premier poste libre devant la porte (les premiers rangs d'abord, comme au recrutement). */
+  private freePost(lord: Lord, army: Army): Point | null {
+    const nav = getNavGrid();
+    const others = this.armiesOf(lord.id).filter((a) => a.id !== army.id);
+    for (const [x, z] of this.spawnSlots(lord).slots) {
+      if (!nav.isPassable(x, z, this.frozen)) continue;
+      if (others.some((a) => Math.hypot(a.x - x, a.z - z) < 5 || Math.hypot(a.targetX - x, a.targetZ - z) < 5)) continue;
+      return [x, z];
+    }
+    return null;
+  }
+
+  /** Touche G : les régiments proches (dans la limite de la suite) rejoignent le Seigneur. */
+  private callEscort(lord: Lord) {
+    const hero = this.livingHero(lord);
+    if (!hero) return this.notice(lord.id, "error", "Votre Seigneur est tombé : nul ne peut le suivre pour l'instant.");
+    const room = MAX_ESCORT_ARMIES - this.escortsOf(lord.id).length;
+    if (room <= 0) return this.notice(lord.id, "info", `La suite du Seigneur est déjà au complet (${MAX_ESCORT_ARMIES} régiments).`);
+    const near = this.armiesOf(lord.id)
+      .filter((a) => a.role !== "escort" && Math.hypot(a.x - hero.x, a.z - hero.z) <= ESCORT_CALL_RADIUS)
+      .sort((a, b) => Math.hypot(a.x - hero.x, a.z - hero.z) - Math.hypot(b.x - hero.x, b.z - hero.z));
+    if (near.length === 0) return this.notice(lord.id, "error", `Aucun régiment à moins de ${ESCORT_CALL_RADIUS} pas du Seigneur.`);
+    const called = near.slice(0, room);
+    for (const army of called) this.enlist(army);
+    this.notice(lord.id, "success", called.length === 1 ? "Un régiment rejoint la suite du Seigneur." : `${called.length} régiments rejoignent la suite du Seigneur.`);
+  }
+
+  /** La suite entière retourne défendre le château. */
+  private dismissEscort(lord: Lord, message?: string) {
+    const escorts = this.escortsOf(lord.id);
+    if (escorts.length === 0) {
+      if (!message) this.notice(lord.id, "info", "Aucun régiment n'accompagne le Seigneur.");
+      return;
+    }
+    for (const army of escorts) this.sendToPost(lord, army);
+    this.notice(lord.id, "info", message ?? (escorts.length === 1 ? "Le régiment regagne le château." : `${escorts.length} régiments regagnent le château.`));
+  }
+
+  /**
+   * Chaque tick : la suite imite le Seigneur. S'il attaque (charge, mêlée, assaut d'un château), tous ses régiments
+   * attaquent la même cible ; sinon ils se tiennent en formation derrière lui.
+   */
+  private runEscorts(now: number) {
+    for (const lord of Object.values(this.state.lords)) {
+      if (lord.kind !== "player") continue;
+      const escorts = this.escortsOf(lord.id);
+      if (escorts.length === 0) continue;
+      const hero = this.livingHero(lord);
+      if (!hero) {
+        this.dismissEscort(lord, "Sans Seigneur à suivre, la suite regagne le château.");
+        continue;
+      }
+      const target = this.escortTarget(hero, now);
+      escorts.forEach((army, index) => {
+        if (target) return this.joinAssault(army, target);
+        // Cible tombée ou Seigneur reparti : fin de la mission, retour en formation.
+        if (army.chaseTargetId || army.siegeTargetId) {
+          army.chaseTargetId = "";
+          army.siegeTargetId = "";
+          army.besieging = false;
+          this.stop(army);
+        }
+        this.followHero(army, index, hero, now);
+      });
+    }
+  }
+
+  /** Cible que le Seigneur attaque (charge, sinon dernier coup porté ou reçu), gardée quelques secondes après la dernière frappe. */
+  private escortTarget(hero: Hero, now: number): AttackTarget | null {
+    const wanted = this.charges.get(hero.id) ?? hero.engagedId;
+    const current = wanted ? this.attackTarget(hero.ownerId, wanted) : null;
+    if (current) {
+      this.focus.set(hero.id, { id: current.id, untilMs: now + ESCORT_FOCUS_GRACE_MS });
+      return current;
+    }
+    const last = this.focus.get(hero.id);
+    const remembered = last && last.untilMs > now ? this.attackTarget(hero.ownerId, last.id) : null;
+    if (!remembered) this.focus.delete(hero.id);
+    return remembered;
+  }
+
+  private joinAssault(army: Army, target: AttackTarget) {
+    if (target.kind === "castle") {
+      const castleId = target.id.slice("castle:".length) as SeatId;
+      if (army.siegeTargetId !== castleId) this.orderSiege(army, castleId, true);
+    } else if (army.chaseTargetId !== target.id) {
+      this.orderChase(army, target.id, true);
+    }
+  }
+
+  /** Formation derrière et autour du Seigneur, trajets A* recalculés avec parcimonie. */
+  private followHero(army: Army, index: number, hero: Hero, now: number) {
+    const [lateral, back] = ESCORT_SLOTS[index % ESCORT_SLOTS.length];
+    const forwardX = Math.sin(hero.heading);
+    const forwardZ = Math.cos(hero.heading);
+    const nav = getNavGrid();
+    // Terrain étroit (berge, rivière) : la formation se resserre plutôt que de longer l'eau.
+    let dest: Point | null = null;
+    for (const tightness of [1, 0.5]) {
+      const [wx, wz] = clampToMap(
+        hero.x - forwardX * back * tightness + forwardZ * lateral * tightness,
+        hero.z - forwardZ * back * tightness - forwardX * lateral * tightness,
+      );
+      const spot = nav.nearestPassable(wx, wz, this.frozen);
+      if (spot && this.hasClearance(spot)) {
+        dest = spot;
+        break;
+      }
+    }
+    dest ??= nav.nearestPassable(hero.x, hero.z, this.frozen);
+    if (!dest) return;
+
+    const distance = Math.hypot(dest[0] - army.x, dest[1] - army.z);
+    const drift = Math.hypot(dest[0] - army.targetX, dest[1] - army.targetZ);
+    const needsMove = army.moving ? drift > ESCORT_REPATH_DISTANCE : distance > ESCORT_REST_DISTANCE;
+    if (needsMove) {
+      if (now - (this.escortRepaths.get(army.id) ?? -Infinity) < ESCORT_REPATH_INTERVAL_MS) return;
+      this.escortRepaths.set(army.id, now);
+      this.travel(army, dest, true);
+    } else if (!army.moving && !army.fighting) {
+      army.heading = hero.heading;
+    }
+  }
+
+  /** Terre ferme sur 5 m à la ronde : un régiment peut s'y tenir sans mordre sur l'eau. */
+  private hasClearance([x, z]: Point, margin = 5) {
+    const nav = getNavGrid();
+    for (let k = 0; k < 8; k++) {
+      const angle = (k / 8) * Math.PI * 2;
+      if (!nav.isPassable(x + Math.cos(angle) * margin, z + Math.sin(angle) * margin, this.frozen)) return false;
+    }
+    return true;
+  }
+
+  /** Les ennemis (régiments et Seigneurs) à moins de `radius` de `anchor`. */
+  private threatsNear(lordId: string, anchor: { x: number; z: number }, radius: number): Threat[] {
+    const threats: Threat[] = [];
+    for (const army of Object.values(this.state.armies)) {
+      if (this.areHostile(lordId, army.ownerId) && Math.hypot(army.x - anchor.x, army.z - anchor.z) <= radius) threats.push(army);
+    }
+    for (const hero of Object.values(this.state.heroes)) {
+      if (hero.alive && this.areHostile(lordId, hero.ownerId) && Math.hypot(hero.x - anchor.x, hero.z - anchor.z) <= radius) {
+        threats.push({ id: heroTargetId(hero.id), x: hero.x, z: hero.z });
+      }
+    }
+    return threats;
+  }
+
+  /**
+   * Les gardes du château restent à leur poste : ils ne sortent que pour un ennemi qui s'approche des murs,
+   * ne le poursuivent pas au-delà de `GARRISON_LEASH_RADIUS`, puis regagnent leur poste.
+   */
+  private runGarrisons() {
+    for (const lord of Object.values(this.state.lords)) {
+      if (lord.kind !== "player") continue;
+      const guards = this.armiesOf(lord.id).filter((a) => a.role === "garrison");
+      if (guards.length === 0) continue;
+      const anchor = lordAnchor(this.state, lord);
+      let threats: Threat[] | null = null;
+
+      for (const army of guards) {
+        const duty = this.duties.get(army.id);
+        if (duty && !duty.returning) {
+          const target = this.chasable(duty.targetId);
+          const holds =
+            !!target &&
+            army.chaseTargetId === duty.targetId &&
+            this.areHostile(lord.id, target.ownerId) &&
+            Math.hypot(target.x - anchor.x, target.z - anchor.z) <= GARRISON_LEASH_RADIUS;
+          if (holds) continue;
+          // Menace écartée ou trop loin : retour au poste.
+          if (army.chaseTargetId === duty.targetId) army.chaseTargetId = "";
+          duty.returning = true;
+          if (!this.travel(army, duty.home, true)) {
+            this.stop(army);
+            this.duties.delete(army.id);
+          }
+          continue;
+        }
+        if (duty?.returning && !army.moving) {
+          this.duties.delete(army.id);
+          continue;
+        }
+        // Au repos ou de retour au poste (pas un ordre de marche du joueur) : une menace aux portes ?
+        if (army.siegeTargetId || army.chaseTargetId || (!duty && army.moving)) continue;
+        if (Math.hypot(army.x - anchor.x, army.z - anchor.z) > GARRISON_LEASH_RADIUS) continue;
+        threats ??= this.threatsNear(lord.id, anchor, GARRISON_ENGAGE_RADIUS);
+        let nearest: Threat | null = null;
+        for (const threat of threats) {
+          if (!nearest || Math.hypot(threat.x - army.x, threat.z - army.z) < Math.hypot(nearest.x - army.x, nearest.z - army.z)) nearest = threat;
+        }
+        if (!nearest) continue;
+        this.duties.set(army.id, { targetId: nearest.id, home: duty?.home ?? [army.x, army.z], returning: false });
+        this.orderChase(army, nearest.id, true);
+      }
+    }
+  }
+
   private recruit(lord: Lord, unit: UnitType, silent = false) {
     if (this.armiesOf(lord.id).length >= MAX_ARMIES_PER_LORD) {
       if (!silent) this.notice(lord.id, "error", `Votre ost est complet (${MAX_ARMIES_PER_LORD} régiments).`);
@@ -511,10 +921,18 @@ export class WorldSim {
     return this.travel(army, approach, silent);
   }
 
+  /** Cible poursuivable : un régiment, ou le Seigneur d'un joueur (« hero:<id> »). */
+  private chasable(id: string): { x: number; z: number; ownerId: string } | null {
+    const army = this.state.armies[id];
+    if (army) return army;
+    const hero = id.startsWith("hero:") ? this.state.heroes[id.slice("hero:".length)] : undefined;
+    return hero?.alive ? hero : null;
+  }
+
   private orderChase(army: Army, targetArmyId: string, silent = false) {
-    const target = this.state.armies[targetArmyId];
-    if (!target || target.id === army.id) return false;
-    army.chaseTargetId = target.id;
+    const target = this.chasable(targetArmyId);
+    if (!target || targetArmyId === army.id) return false;
+    army.chaseTargetId = targetArmyId;
     army.siegeTargetId = "";
     army.besieging = false;
     const dest = getNavGrid().nearestPassable(target.x, target.z, this.frozen);
@@ -623,7 +1041,7 @@ export class WorldSim {
       if (army.ownerId !== a && army.ownerId !== b) continue;
       const enemy = army.ownerId === a ? b : a;
       const siegeOwner = army.siegeTargetId ? this.state.castles[army.siegeTargetId]?.ownerId : null;
-      const chaseOwner = army.chaseTargetId ? this.state.armies[army.chaseTargetId]?.ownerId : null;
+      const chaseOwner = army.chaseTargetId ? this.chasable(army.chaseTargetId)?.ownerId : null;
       if (siegeOwner === enemy || chaseOwner === enemy) {
         army.siegeTargetId = "";
         army.chaseTargetId = "";
@@ -673,7 +1091,11 @@ export class WorldSim {
       if (army.fighting && (army.siegeTargetId || army.chaseTargetId)) continue;
 
       const path = this.paths.get(army.id) ?? [[army.targetX, army.targetZ] as Point];
-      const speed = UNITS[army.unit].speed * armySpeedMultiplier(this.state.lords[army.ownerId]?.house);
+      let speed = UNITS[army.unit].speed * armySpeedMultiplier(this.state.lords[army.ownerId]?.house);
+      // La suite presse le pas quand elle s'est laissé distancer, pour ne pas perdre son Seigneur.
+      if (army.role === "escort" && !army.chaseTargetId && !army.siegeTargetId) {
+        if (Math.hypot(army.targetX - army.x, army.targetZ - army.z) > ESCORT_CATCHUP_DISTANCE) speed *= ESCORT_CATCHUP_SPEED;
+      }
       this.followPath(army, path, (speed * dtMs) / 1000);
       if (path.length === 0) {
         this.paths.delete(army.id);
@@ -744,7 +1166,10 @@ export class WorldSim {
       this.runCouncil(lord, now);
     }
     this.reviveHeroes(now);
+    this.runCharges();
+    this.runEscorts(now);
     this.updateOrders();
+    this.runGarrisons();
     this.resolveCombat(now);
     this.runAi(now);
   }
@@ -807,7 +1232,7 @@ export class WorldSim {
   private updateOrders() {
     for (const army of Object.values(this.state.armies)) {
       if (army.chaseTargetId) {
-        const target = this.state.armies[army.chaseTargetId];
+        const target = this.chasable(army.chaseTargetId);
         if (!target) {
           army.chaseTargetId = "";
           this.stop(army);
@@ -843,8 +1268,13 @@ export class WorldSim {
       army.engagedId = "";
     }
     const heroes = Object.values(this.state.heroes).filter((h) => h.alive);
-    for (const hero of heroes) hero.fighting = false;
+    for (const hero of heroes) {
+      hero.fighting = false;
+      hero.engagedId = "";
+    }
     const heroHits = new Map<string, { damage: number; topDamage: number; killerId: string }>();
+    /** Régiment ennemi le plus proche qui frappe chaque Seigneur : sa suite ira le châtier. */
+    const heroAttackers = new Map<string, { armyId: string; distance: number }>();
 
     const hits = new Map<string, { damage: number; topDamage: number; killerId: string }>();
     const record = (into: typeof hits, id: string, damage: number, killerId: string) => {
@@ -887,6 +1317,8 @@ export class WorldSim {
         attacker.fighting = true;
         attacker.engagedId = heroTargetId(heroTarget.id);
         heroTarget.fighting = true;
+        const known = heroAttackers.get(heroTarget.id);
+        if (!known || nearest < known.distance) heroAttackers.set(heroTarget.id, { armyId: attacker.id, distance: nearest });
         record(heroHits, heroTarget.id, (attacker.count * def.attack * multiplier * COMBAT_RATE) / HERO_DEFENSE, attacker.ownerId);
         continue;
       }
@@ -928,10 +1360,34 @@ export class WorldSim {
           target = army;
         }
       }
-      if (!target) continue;
-      hero.fighting = true;
-      target.fighting = true;
-      hit(target.id, (HERO_DAMAGE_PER_TICK * this.attackMultiplier(hero, now)) / UNITS[target.unit].defense, hero.ownerId);
+      if (target) {
+        hero.fighting = true;
+        hero.engagedId = target.id;
+        target.fighting = true;
+        hit(target.id, (HERO_DAMAGE_PER_TICK * this.attackMultiplier(hero, now)) / UNITS[target.unit].defense, hero.ownerId);
+        continue;
+      }
+
+      // À l'assaut d'un château qu'il a chargé : le Seigneur sape les remparts, sous les traits de la garnison.
+      const chargeId = this.charges.get(hero.id);
+      const castle = chargeId?.startsWith("castle:") ? this.state.castles[chargeId.slice("castle:".length)] : null;
+      if (castle && this.areHostile(hero.ownerId, castle.ownerId)) {
+        const seat = SEATS[castle.id];
+        if (Math.hypot(seat.x - hero.x, seat.z - hero.z) <= CASTLE_RADIUS + HERO_RANGE) {
+          hero.fighting = true;
+          hero.engagedId = castleTargetId(castle.id);
+          const byLord = siegeDamage.get(castle.id) ?? new Map<string, number>();
+          const ruthless = siegeDamageMultiplier(this.state.lords[hero.ownerId]?.house);
+          byLord.set(hero.ownerId, (byLord.get(hero.ownerId) ?? 0) + HERO_SIEGE_DAMAGE_PER_TICK * this.attackMultiplier(hero, now) * ruthless);
+          siegeDamage.set(castle.id, byLord);
+          record(heroHits, hero.id, (CASTLE_DEFENSE_PER_TICK * (0.4 + 0.6 * (castle.hp / castle.maxHp))) / HERO_DEFENSE, castle.ownerId);
+          continue;
+        }
+      }
+
+      // Frappé de loin (archers…) : sa suite se porte contre l'agresseur.
+      const attacker = heroAttackers.get(hero.id);
+      if (attacker && this.state.armies[attacker.armyId]) hero.engagedId = attacker.armyId;
     }
 
     for (const [armyId, entry] of hits) {
@@ -1012,7 +1468,7 @@ export class WorldSim {
 
     for (const army of this.armiesOf(lord.id)) {
       delete this.state.armies[army.id];
-      this.paths.delete(army.id);
+      this.forgetArmy(army.id);
     }
     const [campX, campZ] = this.findCampSite(lord);
     lord.exiled = true;
@@ -1077,7 +1533,7 @@ export class WorldSim {
 
   private destroyArmy(army: Army, killerId: string | null) {
     delete this.state.armies[army.id];
-    this.paths.delete(army.id);
+    this.forgetArmy(army.id);
     const owner = this.state.lords[army.ownerId];
     let bounty = 0;
 
@@ -1265,12 +1721,14 @@ export class WorldSim {
     delete this.state.heroes[lordId];
     this.paths.delete(heroTargetId(lordId));
     this.steering.delete(lordId);
+    this.charges.delete(lordId);
+    this.focus.delete(lordId);
     this.recentDilemmas.delete(lordId);
     this.brains.delete(lordId);
     this.protectedUntil.delete(lordId);
     for (const army of this.armiesOf(lordId)) {
       delete this.state.armies[army.id];
-      this.paths.delete(army.id);
+      this.forgetArmy(army.id);
     }
     for (const treaty of Object.values(this.state.treaties)) {
       if (treaty.proposerId === lordId || treaty.targetId === lordId) delete this.state.treaties[treaty.id];
@@ -1316,8 +1774,16 @@ export class WorldSim {
       chaseTargetId: "",
       engagedId: "",
       besieging: false,
+      role: "garrison",
     };
     this.state.armies[army.id] = army;
+  }
+
+  /** Oublie tout ce que la simulation retenait d'un régiment disparu. */
+  private forgetArmy(armyId: string) {
+    this.paths.delete(armyId);
+    this.duties.delete(armyId);
+    this.escortRepaths.delete(armyId);
   }
 
   private createTreaty(proposerId: string, targetId: string, status: "pending" | "active") {

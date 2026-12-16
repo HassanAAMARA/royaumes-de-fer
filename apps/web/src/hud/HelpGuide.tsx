@@ -16,6 +16,10 @@ const CHAPTERS = [
     text: "Touche V : vous passez derrière lui. Z Q S D pour marcher, Tab pour changer de cible, F pour charger. Près de lui, vos régiments frappent plus fort. S'il tombe, son héritier reprend l'épée.",
   },
   {
+    title: "Garde et suite",
+    text: "Chaque régiment garde le château par défaut : il en défend les abords. Touche G : jusqu'à quatre régiments proches suivent votre Seigneur en formation et frappent la même cible que lui, au combat comme au siège. G de nouveau les renvoie au château. Un régiment sélectionné a aussi son bouton « Suivre le Seigneur » ou « Garder le château ».",
+  },
+  {
     title: "Alliances",
     text: "Un Pacte de Sang, payé en Influence, arrête les combats entre deux Maisons. Le trahir donne un court avantage au combat, puis vous devenez Parjure : recruter coûte plus cher, et détruire vos régiments rapporte de l'Or à vos ennemis.",
   },

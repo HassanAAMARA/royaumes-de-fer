@@ -13,6 +13,7 @@ import { createClickGesture, LEFT_BUTTON, RIGHT_BUTTON } from "./clickGesture";
 import { FIGURE_SCALE, formationRadius, GAIT_FREQUENCY, getFormation } from "./formation";
 import { orderSelectedArmyToChase } from "./orders";
 import { RELATION_COLORS, relationTo, type Relation } from "./relations";
+import { getRoleTexture } from "./roleBadge";
 import { createNeutralMaterial, gaitUniformsOf, getHouseMaterial, getUnitKit } from "./unitKit";
 
 /** Vitesse de convergence vers la position synchronisée (patchs à 10 Hz). */
@@ -56,6 +57,7 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
   const flag = useRef<THREE.Mesh>(null);
   const ring = useRef<THREE.Mesh>(null);
   const bar = useRef<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>(null);
+  const badge = useRef<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>(null);
   const primary = useRef<THREE.InstancedMesh>(null);
   const secondary = useRef<THREE.InstancedMesh>(null);
   const neutral = useRef<THREE.InstancedMesh>(null);
@@ -155,6 +157,15 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
       bar.current.material.color.set(RELATION_COLORS[relation]).lerp(white, flash * 0.6);
     }
 
+    // Médaillon de mission : couronne (suite du Seigneur) ou bouclier (garde du château).
+    if (badge.current) {
+      const texture = getRoleTexture(army.role);
+      if (badge.current.material.map !== texture) {
+        badge.current.material.map = texture;
+        badge.current.material.needsUpdate = true;
+      }
+    }
+
     if (ring.current) {
       const material = ring.current.material as THREE.MeshBasicMaterial;
       material.opacity = 0.65 + 0.3 * Math.sin(t * 5);
@@ -203,7 +214,7 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
         </mesh>
       )}
 
-      <StrengthBar barRef={bar} relation={relation} height={POLE_HEIGHT + 1.2} />
+      <StrengthBar barRef={bar} badgeRef={badge} relation={relation} height={POLE_HEIGHT + 1.2} />
     </group>
   );
 }
@@ -212,11 +223,13 @@ const barGeometry = new THREE.PlaneGeometry(BAR_WIDTH, 0.45).translate(BAR_WIDTH
 
 interface StrengthBarProps {
   barRef: RefObject<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | null>;
+  badgeRef: RefObject<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial> | null>;
   relation: Relation;
   height: number;
 }
 
-function StrengthBar({ barRef, relation, height }: StrengthBarProps) {
+/** Étiquette du régiment : jauge d'effectif et, pour les nôtres, médaillon de mission à sa gauche. */
+function StrengthBar({ barRef, badgeRef, relation, height }: StrengthBarProps) {
   return (
     <Billboard position={[0, height, 0]}>
       <mesh renderOrder={5}>
@@ -226,6 +239,12 @@ function StrengthBar({ barRef, relation, height }: StrengthBarProps) {
       <mesh ref={barRef} geometry={barGeometry} position={[-BAR_WIDTH / 2, 0, 0.01]} renderOrder={6}>
         <meshBasicMaterial color={RELATION_COLORS[relation]} toneMapped={false} />
       </mesh>
+      {relation === "own" && (
+        <mesh ref={badgeRef} position={[-BAR_WIDTH / 2 - 0.95, 0, 0.02]} renderOrder={7}>
+          <planeGeometry args={[1.35, 1.35]} />
+          <meshBasicMaterial transparent toneMapped={false} depthWrite={false} />
+        </mesh>
+      )}
     </Billboard>
   );
 }

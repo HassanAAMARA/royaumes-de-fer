@@ -1,4 +1,4 @@
-import { clampToMap, getNavGrid, riversFrozen, type SeatId } from "@realms/shared";
+import { castleTargetId, clampToMap, getNavGrid, riversFrozen, type SeatId } from "@realms/shared";
 import { useWorldStore } from "@/stores/worldStore";
 import { terrain } from "../world/heightmap";
 
@@ -41,8 +41,12 @@ export function orderSelectedArmyTo(x: number, z: number) {
 
 /** Clic droit sur un château : siège s'il est ennemi, sinon marche jusqu'à ses portes. */
 export function orderSelectedArmyToCastle(castleId: SeatId, x: number, z: number) {
-  if (useWorldStore.getState().heroSelected) {
-    orderHeroTo(x, z);
+  const state = useWorldStore.getState();
+  if (state.heroSelected) {
+    // Château ennemi : le Seigneur monte à l'assaut et sa suite assiège avec lui.
+    const owner = state.snapshot?.castles[castleId]?.ownerId;
+    if (owner && owner !== state.playerId && !isAlly(owner)) state.send({ type: "heroCharge", targetId: castleTargetId(castleId) });
+    else orderHeroTo(x, z);
     return true;
   }
   const current = selected();
@@ -63,7 +67,10 @@ export function orderSelectedArmyToChase(targetArmyId: string) {
   const store = useWorldStore.getState();
   if (store.heroSelected) {
     const target = store.snapshot?.armies[targetArmyId];
-    if (target) orderHeroTo(target.x, target.z);
+    if (!target) return;
+    // Régiment ennemi : charge (la suite attaque la même cible) ; régiment ami : simple marche.
+    if (target.ownerId === store.playerId || isAlly(target.ownerId)) orderHeroTo(target.x, target.z);
+    else store.send({ type: "heroCharge", targetId: targetArmyId });
     return;
   }
   const current = selected();

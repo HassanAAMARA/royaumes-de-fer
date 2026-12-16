@@ -2,6 +2,7 @@
 
 import { castlesOf, getProductionPerTick, getSeasonState, getUpkeepPerTick, UNIT_TYPES } from "@realms/shared";
 import { useEffect } from "react";
+import { toggleEscort } from "@/game/lord/escort";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { armiesOf, selectGameTime, selectMe, useWorldStore } from "@/stores/worldStore";
 import { ActionBar } from "./ActionBar";
@@ -42,7 +43,9 @@ export function GameHud() {
         settings.toggleHelp();
       } else if (event.key === "Escape" && settings.helpOpen) settings.closeHelp();
       else if (event.code === "KeyH") toggleHud();
-      else if (event.code === "KeyV") store.toggleCameraMode();      else if (store.cameraMode === "strategic") {
+      else if (event.code === "KeyV") store.toggleCameraMode();
+      else if (event.code === "KeyG") toggleEscort();
+      else if (store.cameraMode === "strategic") {
         if (event.key === "Escape") store.clearSelection();
         const unit = UNIT_TYPES[Number(event.key) - 1];
         if (unit) store.send({ type: "recruit", unit });

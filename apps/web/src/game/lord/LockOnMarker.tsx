@@ -4,7 +4,6 @@ import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { useWorldStore } from "@/stores/worldStore";
-import { orderHeroTo } from "../units/orders";
 import { HERO_HEIGHT } from "../units/LordAvatar";
 import { terrain } from "../world/heightmap";
 import { heroControl } from "./heroControl";
@@ -14,9 +13,15 @@ import { lockCandidates, lockOn, type LockTarget } from "./lockOn";
 const MARKER_SCREEN_SIZE = 0.1;
 const LABEL_SCREEN_HEIGHT = 0.1;
 const RESCAN_MS = 150;
-const CHARGE_RESEND_MS = 700;
 /** En deçà, le Seigneur est au contact : il frappe de lui-même. */
 const CHARGE_CONTACT = 3.5;
+/** Hauteur du repère au-dessus d'un château (au-dessus des remparts). */
+const CASTLE_MARKER_HEIGHT = 11;
+
+/** La charge est confiée au serveur : le Seigneur poursuit la cible et sa suite l'attaque avec lui. "" l'annule. */
+function sendCharge(targetId: string) {
+  useWorldStore.getState().send({ type: "heroCharge", targetId });
+}
 
 let markerTexture: THREE.CanvasTexture | null = null;
 
@@ -131,10 +136,14 @@ export function LockOnMarker() {
         const candidates = lockCandidates(useWorldStore.getState(), heroControl.x, heroControl.z, heroControl.yaw);
         if (candidates.length === 0) return;
         const index = candidates.findIndex((c) => c.id === lockOn.targetId);
-        Object.assign(lockOn, { targetId: candidates[(index + 1) % candidates.length].id, manual: true, charging: false });
+        const next = candidates[(index + 1) % candidates.length].id;
+        // Tab en pleine charge : le Seigneur (et sa suite) se reportent sur la nouvelle cible.
+        if (lockOn.charging) sendCharge(next);
+        Object.assign(lockOn, { targetId: next, manual: true });
         scan.current.at = 0;
       } else if (event.code === "KeyF" && lockOn.targetId) {
-        Object.assign(lockOn, { charging: true, manual: true, lastChargeAt: 0 });
+        Object.assign(lockOn, { charging: true, manual: true });
+        sendCharge(lockOn.targetId);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -156,7 +165,11 @@ export function LockOnMarker() {
       const candidates = lockCandidates(useWorldStore.getState(), heroControl.x, heroControl.z, heroControl.yaw, lockOn.targetId);
       const kept = lockOn.manual ? candidates.find((c) => c.id === lockOn.targetId) : undefined;
       state.target = kept ?? candidates[0] ?? null;
-      if (!kept) Object.assign(lockOn, { manual: false, charging: false });
+      if (!kept) {
+        // Cible perdue (tombée ou hors de portée) : on abandonne aussi la charge côté serveur.
+        if (lockOn.charging) sendCharge("");
+        Object.assign(lockOn, { manual: false, charging: false });
+      }
       lockOn.targetId = state.target?.id ?? null;
     }
 
@@ -164,18 +177,14 @@ export function LockOnMarker() {
     m.visible = l.visible = !!target && heroControl.ready;
     if (!target) return;
 
-    // Charge : le Seigneur marche sur sa cible ; reprendre la main au clavier l'interrompt.
+    // Charge (suivie par le serveur) : le marqueur tourne jusqu'au contact ; reprendre la main au clavier l'interrompt.
     if (lockOn.charging) {
-      const distance = Math.hypot(target.x - heroControl.x, target.z - heroControl.z);
+      const distance = Math.hypot(target.x - heroControl.x, target.z - heroControl.z) - target.reach;
       if (heroControl.steering || distance < CHARGE_CONTACT) lockOn.charging = false;
-      else if (now - lockOn.lastChargeAt > CHARGE_RESEND_MS) {
-        lockOn.lastChargeAt = now;
-        orderHeroTo(target.x, target.z);
-      }
     }
 
     const ground = terrain.heightAt(target.x, target.z);
-    const chestY = ground + (target.kind === "hero" ? HERO_HEIGHT * 0.6 : 1.9);
+    const chestY = ground + (target.kind === "hero" ? HERO_HEIGHT * 0.6 : target.kind === "castle" ? CASTLE_MARKER_HEIGHT : 1.9);
     m.position.set(target.x, chestY, target.z);
     const distance = get().camera.position.distanceTo(m.position);
     const pulse = 1 + 0.06 * Math.sin(clock.elapsedTime * 5);

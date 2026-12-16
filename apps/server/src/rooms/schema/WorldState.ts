@@ -52,6 +52,7 @@ export const HeroState = schema(
     alive: t.boolean(),
     respawnAtMs: t.number(),
     generation: t.number(),
+    engagedId: t.string(),
   },
   "HeroState",
 );
@@ -74,6 +75,8 @@ export const ArmyState = schema(
     chaseTargetId: t.string(),
     engagedId: t.string(),
     besieging: t.boolean(),
+    /** "garrison" (garde du château) ou "escort" (suite du Seigneur). */
+    role: t.string(),
   },
   "ArmyState",
 );

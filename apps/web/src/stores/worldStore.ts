@@ -195,6 +195,9 @@ export const selectGameTime = (s: S) => s.snapshot?.gameTimeMs ?? 0;
 
 export const selectMyHero = (s: S): Hero | null => (s.playerId && s.snapshot?.heroes[s.playerId]) || null;
 
+/** Régiments qui suivent actuellement le Seigneur du joueur (4 au plus). */
+export const selectEscortCount = (s: S): number => (s.snapshot && s.playerId ? Object.values(s.snapshot.armies).filter((a) => a.ownerId === s.playerId && a.role === "escort").length : 0);
+
 /** Maison qui tient actuellement ce château (pas forcément celle dont c'est le siège ancestral). */
 export function castleOwner(snapshot: WorldSnapshot | null, seatId: SeatId): Lord | null {
   const ownerId = snapshot?.castles[seatId]?.ownerId;

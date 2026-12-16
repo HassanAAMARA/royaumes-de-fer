@@ -9,15 +9,21 @@ Jeu de stratégie médiéval 3D, multijoueur. Répondre en français. Le joueur 
 
 Monorepo : Next.js (`apps/web`), serveur Colyseus (`apps/server`), simulation autoritaire dans `packages/shared`. Le client n'est pas la source de vérité.
 
-Dernier commit : `fa77ef6` (Seigneur jouable). Tout ce qui suit est dans les fichiers, pas encore commité.
+Dernier commit : « feat: lord escort regiments, castle garrison split and coordinated attack » (suite du Seigneur), sur `caaf022` (graphismes, Paladin, interface, sapins) lui-même sur `fa77ef6` (Seigneur jouable). Tout est commité.
 
-## Déjà en place, non commité
+## Déjà en place
 
 - Terrain texturé, ciel HDR, post-traitement, réglage GRAPHISMES (Bas / Moyens / Élevés). Moyens est le bon défaut sur la puce Intel du joueur.
 - Seigneur : Paladin Mixamo animé (`apps/web/public/models/lord.glb`), cape et couronne, couleur de Maison sur le tabard. Reconstruit par `npm run models` depuis `art/source/` (dossier ignoré par Git, sources Mixamo non redistribuables).
 - Verrouillage en vue incarnée : Tab change de cible, F charge.
 - Interface : elle rétrécit sur les petites fenêtres, Diplomatie repliée, recrutement repliable, H masque le HUD. Le parchemin « Le principe » s'ouvre une seule fois, puis via AIDE ou F1.
 - Sapins Quaternius (CC0), trois variantes, neige l'hiver. `npm run trees` reconstruit `apps/web/public/models/trees/`.
+
+- Suite du Seigneur et garnison (`packages/shared/src/escort.ts`, `WorldSim.ts`) : chaque régiment a un rôle `garrison` (défaut) ou `escort`, 4 en suite au plus.
+  - Escorte : suit le Seigneur en formation (A*), attaque la cible du Seigneur (charge F, mêlée, siège de château). Un ordre direct du joueur la rend à la garnison.
+  - Garnison : tient le château, ne sort que contre les ennemis à portée (`GARRISON_ENGAGE_RADIUS`) puis revient.
+  - Commandes : `setRole`, `callEscort`, `dismissEscort`, `heroCharge` (toutes validées par `parseCommand`). Touche G (appeler / renvoyer), bouton du panneau du régiment, médaillon couronne / bouclier sur l'étiquette.
+  - Limite connue : NavGrid (cases de 4 m) laisse passer un cours d'eau plus fin que ça (amont de `RIVERS[0]`).
 
 ## À ne pas casser
 

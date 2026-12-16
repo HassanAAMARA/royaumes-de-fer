@@ -2,12 +2,16 @@ import {
   aiLordId,
   CASTLE_MAX_HP,
   castlesOf,
+  castleTargetId,
+  GARRISON_ENGAGE_RADIUS,
+  GARRISON_LEASH_RADIUS,
   getNavGrid,
   getDilemma,
   getProductionPerTick,
   getUnitCost,
   getWorldTerrain,
   lordAuraCovers,
+  MAX_ESCORT_ARMIES,
   pactInfluenceCost,
   parseCommand,
   PRESET_HOUSES,
@@ -15,6 +19,7 @@ import {
   riversFrozen,
   sanitizeHouse,
   SEATS,
+  seatFacing,
   WorldSim,
   type House,
   type LordTraitId,
@@ -369,7 +374,8 @@ const rich = (sim: WorldSim, lordId: string) => {
   const trap: Point = [-60, -40];
   s.debugPlaceHero("p1", ...trap);
   foes.forEach((army, i) => s.debugPlaceArmy(army.id, trap[0] + 3 + i * 2, trap[1] + 2));
-  for (const army of armiesOf(s, "p1")) s.debugPlaceArmy(army.id, SEATS.north.x, SEATS.north.z + 60);
+  // Hors de portée de la garnison (qui, sinon, volerait au secours de son Seigneur).
+  for (const army of armiesOf(s, "p1")) s.debugPlaceArmy(army.id, SEATS.north.x, SEATS.north.z + 200);
   const events = run(s, 240_000, (e) => e.type === "heroFallen");
   const fallen = events.find((e): e is Extract<WorldEvent, { type: "heroFallen" }> => e.type === "heroFallen");
   const dead = s.state.heroes.p1;
@@ -428,6 +434,275 @@ const rich = (sim: WorldSim, lordId: string) => {
   sim.drainEvents();
   const expired = run(sim, 10_000);
   check("sans décision, le Conseil se disperse", lord.councilId === "" && expired.some((e) => e.type === "notice" && e.message.includes("dispersé")));
+}
+
+/* ---------------- 9. Suite du Seigneur et garnison du château ---------------- */
+{
+  const nav = getNavGrid();
+  const terrain = getWorldTerrain();
+  const dist = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
+  /** Quelques secondes de jeu, tick par tick. */
+  const stepFor = (sim: WorldSim, ms: number, each?: () => void) => {
+    for (let t = 0; t < ms; t += 100) {
+      sim.step(100);
+      each?.();
+    }
+  };
+  /** Clairière dégagée, loin de tout château : aucune garnison ne s'y mêlera. */
+  const openLand = (): Point => {
+    for (let x = -160; x <= 160; x += 10) {
+      for (let z = -160; z <= 160; z += 10) {
+        if (Object.values(SEATS).some((s) => Math.hypot(s.x - x, s.z - z) < 100)) continue;
+        let free = true;
+        for (let k = 0; k < 16 && free; k++) free = nav.isPassable(x + Math.cos(k * 0.39) * 32, z + Math.sin(k * 0.39) * 32, false);
+        if (free && nav.isPassable(x, z, false)) return [x, z];
+      }
+    }
+    throw new Error("aucune clairière");
+  };
+  const setup = (extra: number) => {
+    const sim = new WorldSim({ allowTimeScale: true });
+    sim.addPlayer("p1", houseFor("north"));
+    rich(sim, "p1");
+    for (let i = 0; i < extra; i++) sim.handleCommand("p1", { type: "recruit", unit: i % 3 === 0 ? "archer" : "infantry" });
+    return sim;
+  };
+  const rolesOf = (sim: WorldSim, role: string) => armiesOf(sim, "p1").filter((a) => a.role === role);
+
+  // Validation réseau des nouvelles consignes.
+  check(
+    "consignes de rôle validées côté serveur",
+    parseCommand({ type: "setRole", armyId: "a1", role: "escort" })?.type === "setRole" &&
+      parseCommand({ type: "setRole", armyId: "a1", role: "general" }) === null &&
+      parseCommand({ type: "setRole", role: "escort" }) === null &&
+      parseCommand({ type: "callEscort" })?.type === "callEscort" &&
+      parseCommand({ type: "dismissEscort" })?.type === "dismissEscort" &&
+      parseCommand({ type: "heroCharge", targetId: "x".repeat(200) }) === null &&
+      parseCommand({ type: "heroCharge", targetId: "castle:west" })?.type === "heroCharge",
+  );
+
+  // Rôle par défaut et plafond de la suite.
+  {
+    const sim = setup(6);
+    check("tout régiment recruté est en garnison par défaut", Object.values(sim.state.armies).every((a) => a.role === "garrison"), String(armiesOf(sim, "p1").length));
+    sim.state.timeScale = 1;
+    sim.drainEvents();
+    sim.handleCommand("p1", { type: "callEscort" });
+    check(
+      `« appeler la suite » : ${MAX_ESCORT_ARMIES} régiments au plus, le reste garde le château`,
+      rolesOf(sim, "escort").length === MAX_ESCORT_ARMIES && rolesOf(sim, "garrison").length === armiesOf(sim, "p1").length - MAX_ESCORT_ARMIES,
+      `${rolesOf(sim, "escort").length} en suite`,
+    );
+    const fifth = rolesOf(sim, "garrison")[0];
+    sim.drainEvents();
+    sim.handleCommand("p1", { type: "setRole", armyId: fifth.id, role: "escort" });
+    check("un 5e régiment ne peut pas rejoindre la suite", fifth.role === "garrison" && sim.drainEvents().some((e) => e.type === "notice" && e.tone === "error"));
+
+    // Renvoyer un régiment libère une place.
+    const first = rolesOf(sim, "escort")[0];
+    sim.handleCommand("p1", { type: "setRole", armyId: first.id, role: "garrison" });
+    sim.handleCommand("p1", { type: "setRole", armyId: fifth.id, role: "escort" });
+    check("une place libérée peut être reprise", first.role === "garrison" && fifth.role === "escort");
+
+    // Un ordre direct fait quitter la suite.
+    sim.handleCommand("p1", { type: "move", armyId: fifth.id, x: fifth.x + 10, z: fifth.z });
+    check("un ordre de marche direct fait quitter la suite", fifth.role === "garrison");
+
+    // Les régiments trop éloignés du Seigneur ne répondent pas à l'appel.
+    const far = setup(2);
+    const [stray] = armiesOf(far, "p1");
+    far.debugPlaceArmy(stray.id, SEATS.north.x, SEATS.north.z + 200);
+    far.debugPlaceHero("p1", SEATS.north.x, SEATS.north.z + 20);
+    for (const army of armiesOf(far, "p1")) if (army.id !== stray.id) far.debugPlaceArmy(army.id, SEATS.north.x + 400, SEATS.north.z);
+    far.handleCommand("p1", { type: "callEscort" });
+    check("l'appel ne porte pas au-delà du rayon de la suite", rolesOf(far, "escort").length === 0);
+  }
+
+  // Suite en marche : formation derrière le Seigneur, sans se mouiller ; la garnison ne bouge pas.
+  {
+    const sim = setup(6);
+    sim.handleCommand("p1", { type: "callEscort" });
+    const hero = sim.state.heroes.p1;
+    const guards = rolesOf(sim, "garrison");
+    const posts = guards.map((a) => [a.x, a.z] as Point);
+    const dest = nav.nearestPassable(hero.x + 60, hero.z + 90, false)!;
+    sim.handleCommand("p1", { type: "heroMove", x: dest[0], z: dest[1] });
+    let wet = 0;
+    stepFor(sim, 40_000, () => {
+      for (const army of rolesOf(sim, "escort")) if (terrain.isWater(army.x, army.z)) wet++;
+    });
+    const escorts = rolesOf(sim, "escort");
+    const behind = escorts.every((a) => (a.x - hero.x) * Math.sin(hero.heading) + (a.z - hero.z) * Math.cos(hero.heading) < 0);
+    check("la suite rejoint le Seigneur parti au loin", !hero.moving && escorts.every((a) => dist(a, hero) < 45), escorts.map((a) => dist(a, hero).toFixed(0)).join(","));
+    check("la suite se range derrière lui, jamais dans l'eau", behind && wet === 0, `eau : ${wet}`);
+    check("la garnison reste à son poste", guards.every((a, i) => Math.hypot(a.x - posts[i][0], a.z - posts[i][1]) < 0.01 && !a.moving));
+  }
+
+  // Traversée d'une rivière (été) : la suite contourne l'eau avec le pathfinding A*.
+  {
+    const sim = setup(2);
+    sim.handleCommand("p1", { type: "callEscort" });
+    // Tronçon large de la Sombre-Eau (en amont, le lit est plus étroit qu'une cellule de la grille de navigation).
+    const river = RIVERS[0].points;
+    const [ax, az] = river[1];
+    const [bx, bz] = river[2];
+    const mid: Point = [(ax + bx) / 2, (az + bz) / 2];
+    const len = Math.hypot(bx - ax, bz - az);
+    const perp: Point = [-(bz - az) / len, (bx - ax) / len];
+    const bankA = nav.nearestPassable(mid[0] + perp[0] * 22, mid[1] + perp[1] * 22, false)!;
+    const bankB = nav.nearestPassable(mid[0] - perp[0] * 22, mid[1] - perp[1] * 22, false)!;
+    const hero = sim.state.heroes.p1;
+    sim.debugPlaceHero("p1", ...bankA);
+    rolesOf(sim, "escort").forEach((a, i) => sim.debugPlaceArmy(a.id, ...(nav.nearestPassable(bankA[0] + i * 8, bankA[1] + 4, false) ?? bankA)));
+    sim.handleCommand("p1", { type: "heroMove", x: bankB[0], z: bankB[1] });
+    let wet = 0;
+    stepFor(sim, 90_000, () => {
+      for (const army of rolesOf(sim, "escort")) if (terrain.isWater(army.x, army.z)) wet++;
+    });
+    const escorts = rolesOf(sim, "escort");
+    check("la suite franchit la rivière par le gué, sans se mouiller", wet === 0 && escorts.every((a) => dist(a, hero) < 50), `eau : ${wet}, ${escorts.map((a) => dist(a, hero).toFixed(0)).join(",")}`);
+  }
+
+  // Attaque coordonnée sur un régiment ennemi (charge F), puis retour en formation.
+  {
+    const sim = setup(6);
+    sim.handleCommand("p1", { type: "callEscort" });
+    const [spotX, spotZ] = openLand();
+    const hero = sim.state.heroes.p1;
+    sim.debugPlaceHero("p1", spotX, spotZ);
+    const escorts = rolesOf(sim, "escort");
+    escorts.forEach((a, i) => sim.debugPlaceArmy(a.id, spotX - 11 + (i % 2) * 22, spotZ - 15 - Math.floor(i / 2) * 16));
+    const guards = rolesOf(sim, "garrison");
+    const posts = guards.map((a) => [a.x, a.z] as Point);
+    const [foe, other] = armiesOf(sim, aiLordId("crown"));
+    sim.debugPlaceArmy(other.id, 150, 120);
+    sim.debugPlaceArmy(foe.id, spotX + 5, spotZ + 34);
+
+    sim.handleCommand("p1", { type: "heroCharge", targetId: foe.id });
+    check("la charge met le Seigneur en marche", hero.moving && sim.state.armies[foe.id] !== undefined);
+    // La simulation raisonne au tick (1 s de jeu) : un tick pour la charge, la suite réagit aussitôt.
+    stepFor(sim, 1100);
+    check(
+      "tous les régiments de la suite attaquent la cible du Seigneur",
+      escorts.every((a) => a.chaseTargetId === foe.id),
+      escorts.map((a) => a.chaseTargetId).join(","),
+    );
+    let maxAssault = 0;
+    stepFor(sim, 60_000, () => {
+      if (sim.state.armies[foe.id]) maxAssault = Math.max(maxAssault, escorts.filter((a) => a.engagedId === foe.id).length);
+    });
+    check("la suite frappe l'ennemi de concert", maxAssault >= 2, `${maxAssault} régiment(s) au contact`);
+    check("la cible tombe", !sim.state.armies[foe.id]);
+    check("la garnison n'a pas quitté le château", guards.every((a, i) => Math.hypot(a.x - posts[i][0], a.z - posts[i][1]) < 0.01 && !a.chaseTargetId));
+    stepFor(sim, 30_000);
+    check(
+      "l'ennemi abattu, la suite se remet en formation",
+      escorts.every((a) => !a.chaseTargetId && !a.siegeTargetId && dist(a, hero) < 40),
+      escorts.map((a) => dist(a, hero).toFixed(0)).join(","),
+    );
+
+    // Mêlée sans charge : dès que le Seigneur frappe, sa suite le rejoint sur la même cible.
+    const [foe2] = armiesOf(sim, aiLordId("south"));
+    sim.debugPlaceArmy(foe2.id, hero.x, hero.z + 4);
+    stepFor(sim, 2100);
+    check("mêlée du Seigneur : la suite se porte sur son adversaire", hero.engagedId === foe2.id && escorts.every((a) => a.chaseTargetId === foe2.id), hero.engagedId);
+  }
+
+  // Assaut d'un château : le Seigneur et sa suite sapent les mêmes remparts.
+  {
+    const sim = setup(3);
+    sim.handleCommand("p1", { type: "callEscort" });
+    const west = SEATS.west;
+    for (const army of armiesOf(sim, aiLordId("west"))) sim.debugPlaceArmy(army.id, west.x + 20, west.z + 150);
+    const hero = sim.state.heroes.p1;
+    const guards = rolesOf(sim, "garrison");
+    const posts = guards.map((a) => [a.x, a.z] as Point);
+    sim.debugPlaceHero("p1", west.x + 60, west.z - 20);
+    const escorts = rolesOf(sim, "escort");
+    escorts.forEach((a, i) => sim.debugPlaceArmy(a.id, west.x + 80, west.z - 30 + i * 10));
+    sim.handleCommand("p1", { type: "heroCharge", targetId: castleTargetId("west") });
+    stepFor(sim, 1100);
+    check("la suite assiège le château attaqué par le Seigneur", escorts.length > 0 && escorts.every((a) => a.siegeTargetId === "west"));
+    stepFor(sim, 25_000);
+    check(
+      "le Seigneur mène l'assaut au pied des remparts",
+      hero.engagedId === castleTargetId("west") && dist(hero, west) <= 26 && sim.state.castles.west.besieged && sim.state.castles.west.hp < CASTLE_MAX_HP,
+      `PV ${sim.state.castles.west.hp.toFixed(0)}, à ${dist(hero, west).toFixed(1)} des murs`,
+    );
+    check("la garnison du château d'origine ne bouge pas", guards.every((a, i) => Math.hypot(a.x - posts[i][0], a.z - posts[i][1]) < 0.01));
+    // Le joueur reprend la main et s'éloigne des murs : la charge est abandonnée, il ne revient pas de lui-même.
+    const awayCommand = parseCommand({ type: "heroSteer", dx: hero.x - west.x, dz: hero.z - west.z })!;
+    for (let t = 0; t < 8_000; t += 500) {
+      sim.handleCommand("p1", awayCommand);
+      stepFor(sim, 500);
+    }
+    sim.handleCommand("p1", { type: "heroSteer", dx: 0, dz: 0 });
+    stepFor(sim, 3_000);
+    check("reprendre la main au clavier interrompt la charge", hero.engagedId === "" && !hero.moving && dist(hero, west) > 40, `à ${dist(hero, west).toFixed(0)} des murs`);
+  }
+
+  // Renvoyer la suite au château, ou la perdre avec le Seigneur.
+  {
+    const sim = setup(5);
+    sim.handleCommand("p1", { type: "callEscort" });
+    const [spotX, spotZ] = openLand();
+    sim.debugPlaceHero("p1", spotX, spotZ);
+    const escorts = rolesOf(sim, "escort");
+    escorts.forEach((a, i) => sim.debugPlaceArmy(a.id, spotX + i * 10, spotZ - 20));
+    sim.handleCommand("p1", { type: "dismissEscort" });
+    check("« renvoyer au château » : plus personne en escorte", rolesOf(sim, "escort").length === 0 && escorts.every((a) => a.role === "garrison" && a.moving));
+    stepFor(sim, 120_000);
+    const seat = SEATS.north;
+    const placed = escorts.every((a) => dist(a, seat) < 90 && !a.moving);
+    let apart = true;
+    for (const a of escorts) for (const b of escorts) if (a !== b && dist(a, b) < 4) apart = false;
+    check("la suite regagne des postes distincts devant le château", placed && apart, escorts.map((a) => dist(a, seat).toFixed(0)).join(","));
+
+    // Le Seigneur tombe : la suite est dissoute.
+    const doomed = setup(3);
+    doomed.handleCommand("p1", { type: "callEscort" });
+    const [px, pz] = openLand();
+    doomed.debugPlaceHero("p1", px, pz);
+    for (const a of rolesOf(doomed, "escort")) doomed.debugPlaceArmy(a.id, px + 120, pz);
+    const lone = doomed.state.heroes.p1;
+    lone.hp = 0.2;
+    const killers = armiesOf(doomed, aiLordId("crown"));
+    killers.forEach((a) => doomed.debugPlaceArmy(a.id, px + 2, pz + 2));
+    const events = run(doomed, 30_000, (e) => e.type === "heroFallen");
+    check("à la mort du Seigneur, la suite regagne le château", events.some((e) => e.type === "heroFallen") && rolesOf(doomed, "escort").length === 0);
+  }
+
+  // Garnison : elle ne sort que pour un ennemi qui approche des murs, puis rentre au poste.
+  {
+    const sim = setup(3);
+    const seat = SEATS.north;
+    const [fx, fz] = seatFacing("north");
+    const guards = armiesOf(sim, "p1");
+    const homes = guards.map((a) => [a.x, a.z] as Point);
+    const [near, away] = armiesOf(sim, aiLordId("crown"));
+    // Hors de portée : à 130 pas du château, l'ennemi est ignoré.
+    sim.debugPlaceArmy(away.id, seat.x + fx * 130, seat.z + fz * 130);
+    sim.debugPlaceArmy(near.id, 150, 130);
+    stepFor(sim, 8_000);
+    check("un ennemi lointain n'attire pas la garnison", guards.every((a) => !a.chaseTargetId && !a.moving), String(Math.round(GARRISON_LEASH_RADIUS)));
+
+    // Dans le rayon d'approche : sortie, victoire, retour.
+    sim.debugPlaceArmy(away.id, 150, 120);
+    const intruder: Point = [seat.x + fx * 60 + fz * 24, seat.z + fz * 60 - fx * 24];
+    sim.debugPlaceArmy(near.id, ...intruder);
+    check("l'intrus est bien dans le rayon d'approche des murs", Math.hypot(intruder[0] - seat.x, intruder[1] - seat.z) < GARRISON_ENGAGE_RADIUS);
+    let sallied = 0;
+    stepFor(sim, 90_000, () => {
+      if (sim.state.armies[near.id]) sallied = Math.max(sallied, guards.filter((a) => a.chaseTargetId === near.id).length);
+    });
+    check("la garnison sort au-devant de l'ennemi qui approche", sallied >= 1 && !sim.state.armies[near.id], `${sallied} régiment(s) sortis`);
+    stepFor(sim, 40_000);
+    check(
+      "l'ennemi écarté, chaque régiment regagne son poste",
+      guards.every((a, i) => Math.hypot(a.x - homes[i][0], a.z - homes[i][1]) < 3 && !a.moving && !a.chaseTargetId),
+      guards.map((a, i) => Math.hypot(a.x - homes[i][0], a.z - homes[i][1]).toFixed(1)).join(","),
+    );
+  }
 }
 
 console.log(failures === 0 ? "\nTous les scénarios passent." : `\n${failures} échec(s).`);

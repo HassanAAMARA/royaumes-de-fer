@@ -2,6 +2,7 @@ export * from "./castles";
 export * from "./council";
 export * from "./diplomacy";
 export * from "./economy";
+export * from "./escort";
 export * from "./houses";
 export * from "./lord";
 export * from "./map";

@@ -1,23 +1,26 @@
 "use client";
 
 import {
+  ARMY_ROLE_LABELS,
   getUnitCost,
   getUpkeepPerTick,
   LORD_AURA_ATTACK_BONUS,
   lordAuraCovers,
   MAX_ARMIES_PER_LORD,
+  MAX_ESCORT_ARMIES,
   RESOURCE_IDS,
   RESOURCES,
   SEATS,
   TICKS_PER_MINUTE,
   UNIT_TYPES,
   UNITS,
+  type ArmyRole,
   type Lord,
   type SeatId,
   type UnitType,
 } from "@realms/shared";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { armiesOf, useWorldStore } from "@/stores/worldStore";
+import { armiesOf, selectEscortCount, useWorldStore } from "@/stores/worldStore";
 import { formatRate } from "./format";
 import { ResourceIcon } from "./icons";
 import { UnitIcon } from "./UnitIcon";
@@ -75,6 +78,20 @@ function RecruitCard({ unit, me, oathbreaker, armyCapReached, hotkey }: RecruitC
 }
 
 const STATUS_LABEL = { besieging: "À l'assaut", fighting: "Au combat", moving: "En marche", idle: "Au repos" };
+
+/** Couronne (suite du Seigneur) ou bouclier (garde du château). */
+function RoleIcon({ role, className }: { role: ArmyRole; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden>
+      {role === "escort" ? (
+        <path d="M3 18h18l1-11-5 4-5-7-5 7-5-4 1 11Zm1 2h16v2H4v-2Z" />
+      ) : (
+        <path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Zm0 2.2 6 2.2V11c0 3.9-2.5 7.4-6 8.8-3.5-1.4-6-4.9-6-8.8V6.4l6-2.2Z" />
+      )}
+    </svg>
+  );
+}
+
 function SelectedArmyPanel({ me }: { me: Lord }) {
   const army = useWorldStore((s) => (s.selectedArmyId ? s.snapshot?.armies[s.selectedArmyId] : undefined));
   const chased = useWorldStore((s) => {
@@ -85,7 +102,20 @@ function SelectedArmyPanel({ me }: { me: Lord }) {
   const selectArmy = useWorldStore((s) => s.selectArmy);
   const send = useWorldStore((s) => s.send);
   const inAura = useWorldStore((s) => (army && s.snapshot ? lordAuraCovers(s.snapshot, army.ownerId, army.x, army.z) : false));
+  const escortCount = useWorldStore(selectEscortCount);
+  const heroAlive = useWorldStore((s) => !!(s.playerId && s.snapshot?.heroes[s.playerId]?.alive));
   if (!army) return null;
+
+  const escort = army.role === "escort";
+  const escortFull = !escort && escortCount >= MAX_ESCORT_ARMIES;
+  const roleBlocked = army.ownerId !== me.id || (!escort && (!heroAlive || escortFull));
+  const roleTitle = escort
+    ? "Renvoie ce régiment défendre le château, devant la porte."
+    : !heroAlive
+      ? "Votre Seigneur est tombé : nul ne peut le suivre pour l'instant."
+      : escortFull
+        ? `La suite du Seigneur est au complet (${MAX_ESCORT_ARMIES} régiments) : renvoyez-en un au château d'abord.`
+        : "Ce régiment suit le Seigneur en formation et attaque la même cible que lui.";
 
   const def = UNITS[army.unit];
   const ratio = army.count / def.size;
@@ -108,6 +138,10 @@ function SelectedArmyPanel({ me }: { me: Lord }) {
             {STATUS_LABEL[status]}
           </span>
         </div>
+        <div className={`flex items-center gap-1 text-[10px] ${escort ? "text-yellow-300" : "text-sky-200/90"}`}>
+          <RoleIcon role={army.role} className="h-3 w-3" />
+          {ARMY_ROLE_LABELS[army.role]}
+        </div>
         {mission && <div className="truncate text-[10px] text-orange-300">{mission}</div>}
         {inAura && <div className="text-[10px] text-yellow-300">♛ Aura du Seigneur : +{Math.round(LORD_AURA_ATTACK_BONUS * 100)} % attaque</div>}
         <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/60">
@@ -121,6 +155,25 @@ function SelectedArmyPanel({ me }: { me: Lord }) {
         <span className="text-amber-200">Clic droit</span> sur la carte pour marcher, sur un régiment ennemi pour le poursuivre, sur un château
         ennemi pour l&apos;assiéger.
       </div>
+      <button
+        type="button"
+        disabled={roleBlocked}
+        onClick={() => send({ type: "setRole", armyId: army.id, role: escort ? "garrison" : "escort" })}
+        title={roleTitle}
+        className={`flex flex-col items-center gap-0.5 rounded-sm border px-3 py-1.5 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+          escort
+            ? "border-sky-500/70 bg-sky-950/50 text-sky-100 hover:border-sky-300 hover:bg-sky-900/60"
+            : "border-yellow-500/70 bg-yellow-950/40 text-yellow-100 hover:border-yellow-300 hover:bg-yellow-900/50"
+        }`}
+      >
+        <RoleIcon role={escort ? "garrison" : "escort"} className="h-4 w-4" />
+        {escort ? "Garder le château" : "Suivre le Seigneur"}
+        {!escort && (
+          <span className="text-[9px] font-normal tabular-nums text-stone-400">
+            Suite {escortCount} / {MAX_ESCORT_ARMIES}
+          </span>
+        )}
+      </button>
       {me.exiled && (
         <button
           type="button"

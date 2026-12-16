@@ -1,10 +1,48 @@
 "use client";
 
-import { heroDisplayName, LORD_AURA_ATTACK_BONUS, LORD_AURA_RADIUS, LORD_TRAITS, type Lord } from "@realms/shared";
+import {
+  ESCORT_CALL_RADIUS,
+  heroDisplayName,
+  LORD_AURA_ATTACK_BONUS,
+  LORD_AURA_RADIUS,
+  LORD_TRAITS,
+  MAX_ESCORT_ARMIES,
+  type Lord,
+} from "@realms/shared";
+import { toggleEscort } from "@/game/lord/escort";
 import { HouseShield } from "@/heraldry/HouseShield";
-import { selectMyHero, useWorldStore } from "@/stores/worldStore";
+import { selectEscortCount, selectMyHero, useWorldStore } from "@/stores/worldStore";
 import { formatDuration } from "./format";
 import { ForgedPanel } from "./ui/ForgedPanel";
+
+/** Suite du Seigneur : compteur et bascule « appeler » / « renvoyer au château » (touche G). */
+function EscortRow({ alive }: { alive: boolean }) {
+  const count = useWorldStore(selectEscortCount);
+  const calling = count === 0;
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-sm border border-[#4a3b26] bg-black/30 px-2 py-1">
+      <span
+        title={`Jusqu'à ${MAX_ESCORT_ARMIES} régiments suivent le Seigneur en formation et attaquent la même cible que lui. Les autres gardent le château.`}
+        className="cursor-help text-[11px] text-stone-300"
+      >
+        <span className="text-yellow-300">♛</span> Suite :{" "}
+        <span className={`tabular-nums ${count > 0 ? "text-amber-100" : "text-stone-400"}`}>
+          {count} / {MAX_ESCORT_ARMIES}
+        </span>
+      </span>
+      <button
+        type="button"
+        onClick={toggleEscort}
+        disabled={!alive}
+        title={calling ? `Appelle en escorte les régiments à moins de ${ESCORT_CALL_RADIUS} pas du Seigneur.` : "Renvoie toute la suite défendre le château."}
+        className="flex items-center gap-1.5 rounded-sm border border-amber-700/70 bg-amber-950/40 px-2 py-0.5 text-[10px] text-amber-100 transition hover:border-amber-400 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+      >
+        {calling ? "Appeler la suite" : "Renvoyer au château"}
+        <kbd className="rounded-sm border border-amber-700/80 bg-black/40 px-1 text-[9px] text-amber-300">G</kbd>
+      </button>
+    </div>
+  );
+}
 
 /** Portrait du Seigneur incarné : traits, santé, et bascule Vue Stratégique ↔ Vue Incarnée (V). */
 export function LordPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) {
@@ -70,6 +108,8 @@ export function LordPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
             Aura +{Math.round(LORD_AURA_ATTACK_BONUS * 100)} % attaque
           </span>
         </div>
+
+        <EscortRow alive={hero.alive} />
 
         <button
           type="button"

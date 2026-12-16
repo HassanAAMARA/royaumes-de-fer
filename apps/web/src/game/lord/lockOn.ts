@@ -1,4 +1,4 @@
-import { heroDisplayName, heroTargetId, UNITS } from "@realms/shared";
+import { CASTLE_RADIUS, castleTargetId, heroDisplayName, heroTargetId, SEAT_IDS, SEATS, UNITS } from "@realms/shared";
 import type { useWorldStore } from "@/stores/worldStore";
 import { relationTo } from "../units/relations";
 
@@ -11,10 +11,13 @@ const LOCK_HALF_ANGLE = 1.05;
 const LOCK_KEEP_RANGE = LOCK_RANGE * 1.35;
 
 export interface LockTarget {
+  /** Id de régiment, « hero:<id> » ou « castle:<siège> » (même forme que `heroCharge`). */
   id: string;
-  kind: "army" | "hero";
+  kind: "army" | "hero" | "castle";
   x: number;
   z: number;
+  /** Rayon de la cible : le contact se prend au pied des remparts, pas au centre du château. */
+  reach: number;
   title: string;
   subtitle: string;
   score: number;
@@ -25,9 +28,8 @@ export const lockOn = {
   targetId: null as string | null,
   /** Vrai si le joueur a choisi la cible (Tab) : on ne la remplace plus automatiquement. */
   manual: false,
-  /** Charge en cours (F) : le Seigneur marche sur sa cible jusqu'au contact. */
+  /** Charge en cours (F) : le Seigneur marche sur sa cible jusqu'au contact (le serveur la poursuit). */
   charging: false,
-  lastChargeAt: 0,
 };
 
 function angleBetween(a: number, b: number) {
@@ -41,7 +43,7 @@ export function lockCandidates(state: StoreState, x: number, z: number, yaw: num
   const targets: LockTarget[] = [];
   const consider = (target: Omit<LockTarget, "score">, ownerId: string) => {
     if (relationTo(state, ownerId) !== "enemy") return;
-    const distance = Math.hypot(target.x - x, target.z - z);
+    const distance = Math.max(0, Math.hypot(target.x - x, target.z - z) - target.reach);
     const angle = angleBetween(Math.atan2(target.x - x, target.z - z), yaw);
     const kept = target.id === keepId;
     if (distance > (kept ? LOCK_KEEP_RANGE : LOCK_RANGE) || (!kept && angle > LOCK_HALF_ANGLE)) return;
@@ -57,6 +59,7 @@ export function lockCandidates(state: StoreState, x: number, z: number, yaw: num
         kind: "army",
         x: army.x,
         z: army.z,
+        reach: 0,
         title: `${UNITS[army.unit].label} de ${house.name}`,
         subtitle: `${Math.ceil(army.count)} soldats${army.fighting ? " · au combat" : ""}`,
       },
@@ -72,10 +75,29 @@ export function lockCandidates(state: StoreState, x: number, z: number, yaw: num
         kind: "hero",
         x: hero.x,
         z: hero.z,
+        reach: 0,
         title: heroDisplayName(house.lord.name, hero.generation),
         subtitle: `Seigneur de la Maison ${house.name}`,
       },
       hero.ownerId,
+    );
+  }
+  // Les châteaux ennemis se chargent aussi : le Seigneur monte à l'assaut, sa suite assiège avec lui.
+  for (const seatId of SEAT_IDS) {
+    const castle = snapshot.castles[seatId];
+    const house = castle ? snapshot.lords[castle.ownerId]?.house : undefined;
+    if (!castle || !house) continue;
+    consider(
+      {
+        id: castleTargetId(seatId),
+        kind: "castle",
+        x: SEATS[seatId].x,
+        z: SEATS[seatId].z,
+        reach: CASTLE_RADIUS,
+        title: SEATS[seatId].name,
+        subtitle: `Château de la Maison ${house.name} · ${Math.ceil(castle.hp)} PV`,
+      },
+      castle.ownerId,
     );
   }
   return targets.sort((a, b) => a.score - b.score);

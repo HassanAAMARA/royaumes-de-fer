@@ -82,6 +82,8 @@ export const HERO_DEFENSE = 2.5;
 export const HERO_RANGE = 5;
 /** Soldats ennemis abattus par tick (avant la défense de la cible). */
 export const HERO_DAMAGE_PER_TICK = 1.2;
+/** Points de vie de rempart sapés par tick quand le Seigneur mène l'assaut (un régiment d'infanterie en sape 10,5). */
+export const HERO_SIEGE_DAMAGE_PER_TICK = 3.5;
 export const HERO_REGEN_PER_TICK = 0.6;
 /** Délai avant que l'Héritier ne reprenne l'épée (temps de jeu). */
 export const HERO_RESPAWN_MS = 20_000;
