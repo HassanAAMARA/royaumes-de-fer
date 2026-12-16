@@ -31,11 +31,24 @@ const MODELS = [
     /** Le tabard bleu nuit : bleu nettement au-dessus du rouge et du vert. */
     cloth: { ratio: 1.2, softness: 0.35 },
     clips: {
-      idle: "Unarmed Idle Looking Ver. 2",
+      idle: "Sword And Shield Idle",
       run: "Unarmed Run Forward",
       attack: "Standing Melee Attack Downward",
       block: "Sword And Shield Block",
       hit: "Head Hit",
+      death: "Sword And Shield Death",
+    },
+  },
+  {
+    // Pas encore placé dans le jeu : le modèle est prêt, avec ses cinq clips.
+    name: "warrok",
+    model: "wildling/warrok.fbx",
+    clips: {
+      idle: "Mutant Idle",
+      walk: "Mutant Walking",
+      run: "Mutant Run",
+      attack: "Mutant Swiping",
+      death: "Mutant Dying",
     },
   },
 ];
@@ -98,6 +111,8 @@ async function build(io, spec, work) {
   const scene = root.listScenes()[0];
   const nodesByName = new Map();
   scene.traverse((node) => nodesByName.set(node.getName(), node));
+  // Le FBX du personnage porte sa propre pose figée (« mixamo.com ») : on ne garde que les clips nommés.
+  for (const animation of root.listAnimations()) animation.dispose();
 
   for (const [clipName, file] of Object.entries(spec.clips)) {
     const animPath = convert(path.join(SOURCE, path.dirname(spec.model), "anims", `${file}.fbx`), path.join(work, `${spec.name}-${clipName}`));

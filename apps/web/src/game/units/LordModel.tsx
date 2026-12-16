@@ -127,8 +127,11 @@ function play(rig: LordRig, name: string, once = false) {
   rig.current = next;
 }
 
-function animateLord(rig: LordRig, speed: number, fighting: boolean, delta: number) {
-  if (fighting) {
+function animateLord(rig: LordRig, speed: number, fighting: boolean, dying: boolean, delta: number) {
+  if (dying) {
+    // Une seule chute, puis le corps reste étendu sur la dernière image.
+    if (rig.current !== rig.actions.death) play(rig, "death", true);
+  } else if (fighting) {
     const current = rig.current;
     const inFight = current && FIGHT_SEQUENCE.some((name) => rig.actions[name] === current);
     const done = current && current.time >= current.getClip().duration - FADE;
@@ -183,10 +186,12 @@ interface LordModelProps {
   heroId: string;
   house: House;
   motion: RefObject<LordMotion>;
+  /** Le Seigneur est tombé : il joue sa mort une fois et reste au sol. */
+  dying?: boolean;
 }
 
 /** Le Seigneur animé (Paladin Mixamo) : tabard aux couleurs de la Maison, cape et couronne. */
-export function LordModel({ heroId, house, motion }: LordModelProps) {
+export function LordModel({ heroId, house, motion, dying = false }: LordModelProps) {
   const gltf = useLoader(GLTFLoader, LORD_MODEL_URL, configureLoader);
   const rig = useMemo(() => createLordRig(gltf, house.primaryColor), [gltf, house.primaryColor]);
   useEffect(() => () => disposeLordRig(rig), [rig]);
@@ -198,8 +203,8 @@ export function LordModel({ heroId, house, motion }: LordModelProps) {
   useFrame(({ clock }, delta) => {
     const hero = useWorldStore.getState().snapshot?.heroes[heroId];
     const speed = motion.current?.speed ?? 0;
-    animateLord(rig, speed, Boolean(hero?.fighting), delta);
-    if (cape.current) waveCape(cape.current, clock.elapsedTime, Math.min(1, speed / HERO_SPEED));
+    animateLord(rig, speed, Boolean(hero?.fighting), dying, delta);
+    if (cape.current) waveCape(cape.current, clock.elapsedTime, dying ? 0 : Math.min(1, speed / HERO_SPEED));
   });
 
   return (

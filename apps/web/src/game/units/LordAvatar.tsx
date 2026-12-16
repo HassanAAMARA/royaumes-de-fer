@@ -1,6 +1,6 @@
 "use client";
 
-import { heroDisplayName, LORD_AURA_RADIUS, type House } from "@realms/shared";
+import { HERO_RESPAWN_MS, heroDisplayName, LORD_AURA_RADIUS, type House } from "@realms/shared";
 import { Billboard } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 import { Suspense, useEffect, useMemo, useRef } from "react";
@@ -22,6 +22,8 @@ export const HERO_SCALE = 1.6;
 export const HERO_HEIGHT = 2.12 * HERO_SCALE;
 
 const POSITION_SMOOTHING = 10;
+/** Durée (temps de jeu) pendant laquelle le corps du Seigneur reste visible. */
+const CORPSE_LINGER_MS = 8000;
 /** Distance parcourue avant de recaler l'anneau d'aura sur le relief. */
 const AURA_REFIT_DISTANCE = 0.5;
 
@@ -47,9 +49,32 @@ export function LordAvatar({ heroId }: { heroId: string }) {
   const alive = useWorldStore((s) => s.snapshot?.heroes[heroId]?.alive ?? false);
   const generation = useWorldStore((s) => s.snapshot?.heroes[heroId]?.generation ?? 1);
   const house = useWorldStore((s) => (ownerId ? s.snapshot?.lords[ownerId]?.house : undefined));
-  if (!ownerId || !house || !alive) return null;
+  // Le Seigneur tombé reste quelques secondes étendu sur le champ de bataille.
+  const lying = useWorldStore((s) => {
+    const hero = s.snapshot?.heroes[heroId];
+    return !!hero && !hero.alive && s.snapshot !== null && s.snapshot.gameTimeMs < hero.respawnAtMs - HERO_RESPAWN_MS + CORPSE_LINGER_MS;
+  });
+  if (!ownerId || !house) return null;
+  if (!alive) return lying ? <FallenLord heroId={heroId} house={house} /> : null;
   // Un héritier est un nouveau personnage : on repart d'une animation neuve.
   return <LordFigure key={generation} heroId={heroId} ownerId={ownerId} house={house} generation={generation} />;
+}
+
+/** Le corps du Seigneur tombé : sa mort se joue une fois, sur place. */
+function FallenLord({ heroId, house }: { heroId: string; house: House }) {
+  const x = useWorldStore((s) => s.snapshot?.heroes[heroId]?.x ?? 0);
+  const z = useWorldStore((s) => s.snapshot?.heroes[heroId]?.z ?? 0);
+  const heading = useWorldStore((s) => s.snapshot?.heroes[heroId]?.heading ?? 0);
+  const motion = useRef({ speed: 0 });
+  return (
+    <group position={[x, groundAt(x, z), z]}>
+      <group rotation-y={heading}>
+        <Suspense fallback={null}>
+          <LordModel heroId={heroId} house={house} motion={motion} dying />
+        </Suspense>
+      </group>
+    </group>
+  );
 }
 
 interface LordFigureProps {
