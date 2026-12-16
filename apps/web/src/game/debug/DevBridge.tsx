@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import * as THREE from "three";
 import type { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { useWorldStore } from "@/stores/worldStore";
+import { heroControl } from "../lord/heroControl";
 import { terrain } from "../world/heightmap";
 
 declare global {
@@ -17,6 +18,8 @@ declare global {
       project(x: number, z: number, lift?: number): { x: number; y: number };
       /** Cadre la caméra sur (x, z) : distance, azimut et élévation en degrés. */
       focus(x: number, z: number, distance: number, azimuthDeg?: number, elevationDeg?: number, lift?: number): void;
+      /** Vue Incarnée : position prédite et orientation de la caméra d'épaule. */
+      heroControl: typeof heroControl;
     };
   }
 }
@@ -34,6 +37,7 @@ export function DevBridge() {
       store: useWorldStore,
       scene,
       gl,
+      heroControl,
       project(x, z, lift = 0) {
         const v = new THREE.Vector3(x, terrain.heightAt(x, z) + lift, z).project(camera);
         return { x: ((v.x + 1) / 2) * size.width, y: ((1 - v.y) / 2) * size.height };

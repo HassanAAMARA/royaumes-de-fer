@@ -3,9 +3,11 @@
 import {
   BETRAYAL_ATTACK_BONUS,
   EXILE_PRODUCTION_FACTOR,
+  FERVOR_ATTACK_BONUS,
   OATHBREAKER_BOUNTY_GOLD,
   OATHBREAKER_RECRUIT_SURCHARGE,
   SEATS,
+  UNREST_PRODUCTION_MALUS,
   type Lord,
   type SeatId,
 } from "@realms/shared";
@@ -24,9 +26,18 @@ export function StatusBadges({ me, gameTimeMs }: { me: Lord; gameTimeMs: number 
       Object.values(s.snapshot?.castles ?? {}).flatMap((c) => (c.ownerId === me.id && c.besieged ? [c.id as SeatId] : [])),
     ),
   );
+  const heirIn = useWorldStore((s) => {
+    const hero = s.snapshot?.heroes[me.id];
+    return hero && !hero.alive ? hero.respawnAtMs : 0;
+  });
   const frenzy = me.frenzyUntilMs - gameTimeMs;
   const oathbreaker = me.oathbreakerUntilMs - gameTimeMs;
-  if (frenzy <= 0 && oathbreaker <= 0 && !me.starving && !me.exiled && besieged.length === 0) return null;
+  const unrest = me.unrestUntilMs - gameTimeMs;
+  const fervor = me.fervorUntilMs - gameTimeMs;
+  const mourning = heirIn - gameTimeMs;
+  if (frenzy <= 0 && oathbreaker <= 0 && unrest <= 0 && fervor <= 0 && mourning <= 0 && !me.starving && !me.exiled && besieged.length === 0) {
+    return null;
+  }
 
   return (
     <div className="pointer-events-auto flex flex-wrap justify-center gap-2">
@@ -63,6 +74,30 @@ export function StatusBadges({ me, gameTimeMs }: { me: Lord; gameTimeMs: number 
           title={`Recrutement +${percent(OATHBREAKER_RECRUIT_SURCHARGE)} ; ${OATHBREAKER_BOUNTY_GOLD} Or promis à quiconque anéantit l'un de vos régiments. Les seigneurs IA refusent tout pacte et vous attaquent en priorité.`}
         >
           PARJURE · {formatDuration(oathbreaker)}
+        </Badge>
+      )}
+      {mourning > 0 && (
+        <Badge
+          className="border-stone-300/60 bg-[linear-gradient(180deg,rgba(40,40,46,0.95),rgba(14,14,18,0.95))] text-stone-100"
+          title="Votre Seigneur est tombé au combat. Son Héritier reprendra l'épée devant votre château principal."
+        >
+          DEUIL · l&apos;Héritier arrive dans {formatDuration(mourning)}
+        </Badge>
+      )}
+      {fervor > 0 && (
+        <Badge
+          className="border-amber-300/70 bg-[linear-gradient(180deg,rgba(110,80,18,0.95),rgba(50,34,6,0.95))] text-amber-100"
+          title={`Décision du Conseil Restreint : vos régiments frappent ${percent(FERVOR_ATTACK_BONUS)} plus fort.`}
+        >
+          FERVEUR +{percent(FERVOR_ATTACK_BONUS)} · {formatDuration(fervor)}
+        </Badge>
+      )}
+      {unrest > 0 && (
+        <Badge
+          className="border-rose-400/70 bg-[linear-gradient(180deg,rgba(90,24,40,0.95),rgba(40,8,16,0.95))] text-rose-100"
+          title={`Décision du Conseil Restreint : le peuple gronde, production −${percent(UNREST_PRODUCTION_MALUS)}.`}
+        >
+          TENSION −{percent(UNREST_PRODUCTION_MALUS)} · {formatDuration(unrest)}
         </Badge>
       )}
       {me.starving && (

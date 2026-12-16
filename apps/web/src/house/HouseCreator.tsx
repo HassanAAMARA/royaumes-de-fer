@@ -7,7 +7,14 @@ import {
   SEAT_IDS,
   SIGIL_IDS,
   getPresetHouseForSeat,
+  LORD_NAME_MAX,
+  LORD_NAME_MIN,
+  LORD_TRAIT_COUNT,
+  LORD_TRAIT_IDS,
+  LORD_TRAITS,
   type House,
+  type LordProfile,
+  type LordTraitId,
   type SeatId,
   type SigilId,
 } from "@realms/shared";
@@ -43,7 +50,7 @@ const DEFAULT_DRAFT: CustomDraft = {
 
 const NAME_MIN = 2;
 
-function buildCustomHouse(draft: CustomDraft, id: string): House {
+function buildCustomHouse(draft: CustomDraft, id: string, lord: LordProfile): House {
   return {
     id,
     name: draft.name.trim() || "Sans-Nom",
@@ -54,7 +61,110 @@ function buildCustomHouse(draft: CustomDraft, id: string): House {
     bonus: BONUS_OPTIONS[draft.bonusIndex],
     seatId: draft.seatId,
     isCustom: true,
+    lord,
   };
+}
+
+const LORD_TITLES = ["Lord", "Dame", "Ser"];
+
+function LordSection({
+  lord,
+  house,
+  onChange,
+}: {
+  lord: LordProfile;
+  house: House;
+  onChange: (lord: LordProfile) => void;
+}) {
+  const toggleTrait = (trait: LordTraitId) => {
+    if (lord.traits.includes(trait)) return onChange({ ...lord, traits: lord.traits.filter((t) => t !== trait) });
+    // Au-delà de deux, le trait choisi en premier cède sa place.
+    const traits = lord.traits.length < LORD_TRAIT_COUNT ? [...lord.traits, trait] : [...lord.traits.slice(1), trait];
+    onChange({ ...lord, traits });
+  };
+  const setTitle = (title: string) => {
+    const bare = lord.name.replace(new RegExp(`^(${LORD_TITLES.join("|")})\\s+`, "i"), "");
+    onChange({ ...lord, name: `${title} ${bare}`.slice(0, LORD_NAME_MAX) });
+  };
+  const displayName = lord.name.trim() || house.lord.name;
+
+  return (
+    <ForgedPanel className="mx-auto mt-8 grid max-w-6xl gap-8 p-6 md:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+      <div className="space-y-5">
+        <div>
+          <p className="font-display text-xs tracking-[0.4em] text-amber-200/60">CHAPITRE II</p>
+          <h2 className="font-display text-2xl tracking-widest text-amber-100">Votre Seigneur</h2>
+          <p className="mt-1 text-sm text-stone-400">Celui qui portera la couronne de la Maison {house.name} et que vous incarnerez sur le champ de bataille.</p>
+        </div>
+        <Field label="PRÉNOM ET TITRE">
+          <input
+            className={inputClass}
+            value={lord.name}
+            maxLength={LORD_NAME_MAX}
+            placeholder={`ex. ${house.lord.name}`}
+            onChange={(e) => onChange({ ...lord, name: e.target.value })}
+          />
+          <div className="flex gap-1.5">
+            {LORD_TITLES.map((title) => (
+              <button
+                key={title}
+                type="button"
+                onClick={() => setTitle(title)}
+                className="rounded-sm border border-stone-700 px-2 py-0.5 text-xs text-stone-300 transition hover:border-amber-600 hover:text-amber-200"
+              >
+                {title}
+              </button>
+            ))}
+          </div>
+        </Field>
+
+        <div className="flex items-center gap-4 rounded-[3px] border border-amber-900/50 bg-black/40 p-4">
+          <HouseShield heraldry={house} title={`Blason de ${house.name}`} className="h-16 w-16 shrink-0 drop-shadow-[0_4px_6px_rgba(0,0,0,0.7)]" />
+          <div className="min-w-0">
+            <div className="truncate font-display text-xl tracking-wider text-amber-100">♛ {displayName}</div>
+            <div className="text-xs text-stone-400">Seigneur de la Maison {house.name}</div>
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {lord.traits.length === 0 && <span className="text-xs italic text-stone-500">Choisissez deux traits de caractère.</span>}
+              {lord.traits.map((trait) => (
+                <span key={trait} className="rounded-sm border border-amber-700/60 bg-amber-950/40 px-1.5 py-0.5 text-[11px] text-amber-200">
+                  {LORD_TRAITS[trait].label}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <Field label={`TRAITS DE CARACTÈRE · ${lord.traits.length} / ${LORD_TRAIT_COUNT}`}>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {LORD_TRAIT_IDS.map((trait) => {
+            const def = LORD_TRAITS[trait];
+            const active = lord.traits.includes(trait);
+            return (
+              <button
+                key={trait}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleTrait(trait)}
+                className={`flex flex-col gap-1 rounded-[3px] border p-3 text-left transition ${
+                  active
+                    ? "border-amber-500 bg-[linear-gradient(180deg,#2d2720,#16130f)] shadow-[0_0_20px_rgba(217,169,58,0.2)]"
+                    : "border-stone-700 bg-stone-900/60 hover:border-stone-500"
+                }`}
+              >
+                <span className="flex items-center justify-between">
+                  <span className="font-display text-base tracking-wider text-amber-100">{def.label}</span>
+                  <span className={`h-3 w-3 rounded-full border ${active ? "border-amber-300 bg-amber-400" : "border-stone-600"}`} />
+                </span>
+                <span className="text-sm text-amber-300">{def.effect}</span>
+                <span className="text-xs italic text-stone-500">{def.flavor}</span>
+              </button>
+            );
+          })}
+        </div>
+      </Field>
+    </ForgedPanel>
+  );
 }
 
 function HouseCard({
@@ -236,20 +346,30 @@ export function HouseCreator() {
   const setHouse = useHouseStore((s) => s.setHouse);
   const [choice, setChoice] = useState<Choice>({ kind: "preset", id: PRESET_HOUSES[0].id });
   const [draft, setDraft] = useState<CustomDraft>(DEFAULT_DRAFT);
+  const [lord, setLord] = useState<LordProfile>({ name: "", traits: [] });
 
   const update = <K extends keyof CustomDraft>(key: K, value: CustomDraft[K]) =>
     setDraft((current) => ({ ...current, [key]: value }));
 
-  const customPreview = buildCustomHouse(draft, "custom-preview");
+  const finalLord: LordProfile = { name: lord.name.trim(), traits: lord.traits };
+  const customPreview = buildCustomHouse(draft, "custom-preview", finalLord);
   const selected =
     choice.kind === "custom" ? customPreview : (PRESET_HOUSES.find((h) => h.id === choice.id) ?? PRESET_HOUSES[0]);
-  const canSwear = choice.kind === "preset" || draft.name.trim().length >= NAME_MIN;
+  const houseReady = choice.kind === "preset" || draft.name.trim().length >= NAME_MIN;
+  const lordReady = finalLord.name.length >= LORD_NAME_MIN && finalLord.traits.length === LORD_TRAIT_COUNT;
+  const canSwear = houseReady && lordReady;
 
   function swear() {
-    const house = choice.kind === "custom" ? buildCustomHouse(draft, `custom-${Date.now().toString(36)}`) : selected;
+    const house = choice.kind === "custom" ? buildCustomHouse(draft, `custom-${Date.now().toString(36)}`, finalLord) : { ...selected, lord: finalLord };
     setHouse(house);
     router.push("/play");
   }
+
+  const hint = !houseReady
+    ? `Donnez un nom à votre Maison (${NAME_MIN} caractères minimum).`
+    : finalLord.name.length < LORD_NAME_MIN
+      ? `Nommez votre Seigneur (${LORD_NAME_MIN} caractères minimum).`
+      : `Choisissez encore ${LORD_TRAIT_COUNT - finalLord.traits.length} trait(s) de caractère pour votre Seigneur.`;
 
   return (
     <main className="flex-1 bg-[radial-gradient(ellipse_at_top,#2a2e3a_0%,#0d0e12_70%)] px-6 py-12 text-stone-200">
@@ -278,6 +398,8 @@ export function HouseCreator() {
 
       {choice.kind === "custom" && <CustomHouseForm draft={draft} update={update} />}
 
+      <LordSection lord={lord} house={selected} onChange={setLord} />
+
       <footer className="mt-10 flex flex-col items-center gap-3">
         <button
           type="button"
@@ -289,8 +411,8 @@ export function HouseCreator() {
         </button>
         <p className="text-xs text-stone-500">
           {canSwear
-            ? `Maison ${selected.name} · ${getCastleSite(selected.seatId).name} · ${describeBonus(selected.bonus)}`
-            : `Donnez un nom à votre Maison (${NAME_MIN} caractères minimum).`}
+            ? `${finalLord.name}, Seigneur de la Maison ${selected.name} · ${getCastleSite(selected.seatId).name} · ${describeBonus(selected.bonus)} · ${finalLord.traits.map((t) => LORD_TRAITS[t].label).join(" & ")}`
+            : hint}
         </p>
       </footer>
     </main>

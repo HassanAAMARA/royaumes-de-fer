@@ -1,4 +1,13 @@
 import { BONUS_OPTIONS, PRESET_HOUSES, SEAT_IDS, SIGIL_IDS, type House, type SeatId } from "./houses";
+import {
+  LORD_AURA_RADIUS,
+  LORD_NAME_MAX,
+  LORD_NAME_MIN,
+  LORD_TRAIT_COUNT,
+  LORD_TRAIT_IDS,
+  type LordProfile,
+  type LordTraitId,
+} from "./lord";
 import { SEATS } from "./map";
 import type { ResourceAmounts } from "./resources";
 import { UNIT_TYPES, type UnitType } from "./units";
@@ -21,6 +30,34 @@ export interface Lord {
   exiled: boolean;
   campX: number;
   campZ: number;
+  /** Fin de la Tension (production réduite), 0 si aucune. */
+  unrestUntilMs: number;
+  /** Fin de la Ferveur des troupes (attaque accrue), 0 si aucune. */
+  fervorUntilMs: number;
+  /** Dilemme soumis au Conseil Restreint ("" si aucun). */
+  councilId: string;
+  councilExpiresMs: number;
+  nextCouncilMs: number;
+}
+
+/** Avatar du Seigneur d'un joueur sur la carte (id = id du joueur). */
+export interface Hero {
+  id: string;
+  ownerId: string;
+  x: number;
+  z: number;
+  heading: number;
+  moving: boolean;
+  targetX: number;
+  targetZ: number;
+  hp: number;
+  maxHp: number;
+  fighting: boolean;
+  alive: boolean;
+  /** Retour de l'Héritier sur le champ de bataille (temps de jeu), 0 si vivant. */
+  respawnAtMs: number;
+  /** 1 pour le Seigneur fondateur, puis +1 à chaque héritier. */
+  generation: number;
 }
 
 export interface Castle {
@@ -72,6 +109,7 @@ export interface WorldSnapshot {
   armies: Record<string, Army>;
   treaties: Record<string, Treaty>;
   castles: Record<string, Castle>;
+  heroes: Record<string, Hero>;
 }
 
 export type Command =
@@ -83,7 +121,12 @@ export type Command =
   | { type: "proposePact"; targetId: string }
   | { type: "respondPact"; treatyId: string; accept: boolean }
   | { type: "betray"; treatyId: string }
-  | { type: "setTimeScale"; timeScale: number };
+  | { type: "setTimeScale"; timeScale: number }
+  /** Vue stratégique : le Seigneur marche jusqu'au point désigné (contourne l'eau). */
+  | { type: "heroMove"; x: number; z: number }
+  /** Vue incarnée : direction de marche continue (0, 0 = arrêt). */
+  | { type: "heroSteer"; dx: number; dz: number }
+  | { type: "councilChoice"; councilId: string; choice: 0 | 1 };
 
 export type NoticeTone = "info" | "success" | "error";
 
@@ -101,7 +144,8 @@ export type WorldEvent =
   | { type: "lordEliminated"; lordId: string; houseName: string; killerId: string }
   | { type: "heirRestored"; lordId: string; castleId: SeatId }
   | { type: "offensive"; attackerId: string; targetLordId: string }
-  | { type: "crowned"; lordId: string };
+  | { type: "crowned"; lordId: string }
+  | { type: "heroFallen"; lordId: string; killerId: string | null; fallenName: string; heirName: string; respawnInMs: number };
 
 export function castlesOf(castles: Record<string, Castle>, lordId: string): Castle[] {
   return SEAT_IDS.map((id) => castles[id]).filter((c): c is Castle => c?.ownerId === lordId);
@@ -129,6 +173,15 @@ export function findTreatyBetween(treaties: Record<string, Treaty>, a: string, b
 
 export function treatyPartner(treaty: Treaty, lordId: string): string {
   return treaty.proposerId === lordId ? treaty.targetId : treaty.proposerId;
+}
+
+/** Un régiment de `ownerId` en (x, z) bénéficie-t-il de l'aura d'un Seigneur ami (le sien ou un allié de sang) ? */
+export function lordAuraCovers(snapshot: Pick<WorldSnapshot, "heroes" | "treaties">, ownerId: string, x: number, z: number): boolean {
+  for (const hero of Object.values(snapshot.heroes)) {
+    if (!hero.alive || Math.hypot(hero.x - x, hero.z - z) > LORD_AURA_RADIUS) continue;
+    if (hero.ownerId === ownerId || findTreatyBetween(snapshot.treaties, hero.ownerId, ownerId)?.status === "active") return true;
+  }
+  return false;
 }
 
 /* ---------- Validation des entrées réseau (jamais de confiance envers le client) ---------- */
@@ -167,10 +220,24 @@ export function parseCommand(input: unknown): Command | null {
       return isId(input.treatyId) ? { type: "betray", treatyId: input.treatyId } : null;
     case "setTimeScale":
       return isFiniteNumber(input.timeScale) ? { type: "setTimeScale", timeScale: input.timeScale } : null;
+    case "heroMove":
+      return isFiniteNumber(input.x) && isFiniteNumber(input.z) ? { type: "heroMove", x: input.x, z: input.z } : null;
+    case "heroSteer": {
+      if (!isFiniteNumber(input.dx) || !isFiniteNumber(input.dz)) return null;
+      const length = Math.hypot(input.dx, input.dz);
+      if (length < 1e-3) return { type: "heroSteer", dx: 0, dz: 0 };
+      return { type: "heroSteer", dx: input.dx / length, dz: input.dz / length };
+    }
+    case "councilChoice":
+      return isId(input.councilId) && (input.choice === 0 || input.choice === 1)
+        ? { type: "councilChoice", councilId: input.councilId, choice: input.choice }
+        : null;
     default:
       return null;
   }
 }
+
+const DEFAULT_CUSTOM_LORD: LordProfile = { name: "Lord Sans-Nom", traits: ["strategist", "steward"] };
 
 function cleanText(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
@@ -178,13 +245,27 @@ function cleanText(value: unknown, max: number): string | null {
   return text.length > 0 && text.length <= max ? text : null;
 }
 
-/** Une Maison prédéfinie est reprise telle quelle ; une Maison personnalisée est vérifiée champ par champ. */
+/** Nom et exactement deux traits distincts ; null si l'entrée est invalide. */
+export function sanitizeLord(input: unknown): LordProfile | null {
+  if (!isRecord(input)) return null;
+  const name = cleanText(input.name, LORD_NAME_MAX);
+  if (!name || name.length < LORD_NAME_MIN || !Array.isArray(input.traits)) return null;
+  const traits = input.traits.filter((t): t is LordTraitId => LORD_TRAIT_IDS.includes(t as LordTraitId));
+  if (traits.length !== LORD_TRAIT_COUNT || input.traits.length !== LORD_TRAIT_COUNT || new Set(traits).size !== traits.length) return null;
+  return { name, traits };
+}
+
+/**
+ * Une Maison prédéfinie est reprise telle quelle ; une Maison personnalisée est vérifiée champ par champ.
+ * Le Seigneur choisi par le joueur est validé à part : à défaut, celui de la Maison prédéfinie du siège.
+ */
 export function sanitizeHouse(input: unknown): House | null {
   if (!isRecord(input)) return null;
+  const lord = sanitizeLord(input.lord);
 
   if (input.isCustom !== true) {
     const preset = PRESET_HOUSES.find((h) => h.id === input.id);
-    return preset ? { ...preset } : null;
+    return preset ? { ...preset, lord: lord ?? { ...preset.lord, traits: [...preset.lord.traits] } } : null;
   }
 
   const name = cleanText(input.name, 24);
@@ -216,5 +297,6 @@ export function sanitizeHouse(input: unknown): House | null {
     bonus,
     seatId: input.seatId as SeatId,
     isCustom: true,
+    lord: lord ?? { ...DEFAULT_CUSTOM_LORD, traits: [...DEFAULT_CUSTOM_LORD.traits] },
   };
 }

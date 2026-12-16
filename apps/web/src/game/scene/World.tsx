@@ -6,6 +6,7 @@ import { useWorldStore } from "@/stores/worldStore";
 import { ExileCamps } from "../buildings/ExileCamp";
 import { SeatCastle } from "../buildings/SeatCastle";
 import { StrategicCameraControls } from "../camera/StrategicCameraControls";
+import { ThirdPersonCamera } from "../camera/ThirdPersonCamera";
 import { CASTLE_SITES, getCastleSite } from "../config/world";
 import { DevBridge } from "../debug/DevBridge";
 import { PactLinks } from "../diplomacy/PactLinks";
@@ -14,6 +15,7 @@ import { SeasonCycle } from "../effects/SeasonCycle";
 import { Snowfall } from "../effects/Snowfall";
 import { Armies } from "../units/Armies";
 import { createClickGesture, LEFT_BUTTON, RIGHT_BUTTON } from "../units/clickGesture";
+import { LordAvatars } from "../units/LordAvatar";
 import { orderSelectedArmyTo } from "../units/orders";
 import { Forests } from "../world/Forests";
 import { terrain } from "../world/heightmap";
@@ -27,12 +29,13 @@ export function World({ seatId }: { seatId: SeatId }) {
   const [fx, fz] = seatFacing(seatId);
   const focusX = seat.x + fx * 25;
   const focusZ = seat.z + fz * 25;
+  const embodied = useWorldStore((s) => s.cameraMode === "embodied");
 
   // Clic gauche au sol : désélection. Clic droit : ordre de marche.
   const terrainOrders = useMemo(
     () =>
       createClickGesture((event, button) => {
-        if (button === LEFT_BUTTON) useWorldStore.getState().selectArmy(null);
+        if (button === LEFT_BUTTON) useWorldStore.getState().clearSelection();
         if (button === RIGHT_BUTTON) orderSelectedArmyTo(event.point.x, event.point.z);
       }),
     [],
@@ -54,10 +57,11 @@ export function World({ seatId }: { seatId: SeatId }) {
       <ExileCamps />
 
       <Armies />
+      <LordAvatars />
       <BattleEffects />
       <PactLinks />
 
-      <StrategicCameraControls target={[focusX, terrain.heightAt(focusX, focusZ), focusZ]} />
+      {embodied ? <ThirdPersonCamera /> : <StrategicCameraControls target={[focusX, terrain.heightAt(focusX, focusZ), focusZ]} />}
       {process.env.NODE_ENV !== "production" && <DevBridge />}
     </>
   );

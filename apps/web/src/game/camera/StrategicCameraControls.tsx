@@ -1,10 +1,11 @@
 "use client";
 
 import { OrbitControls } from "@react-three/drei";
-import { useFrame } from "@react-three/fiber";
-import { useRef, type ComponentRef } from "react";
+import { useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useRef, useState, type ComponentRef } from "react";
 import { useWorldStore } from "@/stores/worldStore";
 import { WORLD_SIZE } from "../config/world";
+import { heroControl } from "../lord/heroControl";
 import { terrain } from "../world/heightmap";
 
 const PAN_LIMIT = WORLD_SIZE / 2 - 20;
@@ -14,14 +15,32 @@ const FOCUS_SPEED = 3;
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
+/** En revenant de la Vue Incarnée, la caméra prend du recul derrière le Seigneur. */
+const RETURN_BACK = 70;
+const RETURN_HEIGHT = 55;
+
 /**
  * Vue stratégique : orbite autour d'un point au sol, pan parallèle au terrain.
- * La vue troisième personne viendra s'ajouter dans un CameraRig dédié.
+ * Remontée à chaque retour de la Vue Incarnée, elle se recentre alors sur le Seigneur.
  */
 export function StrategicCameraControls({ target }: { target: [number, number, number] }) {
   const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
   const handledFocus = useRef<number | null>(null);
   const flight = useRef<{ x: number; z: number } | null>(null);
+  const get = useThree((s) => s.get);
+  const [initialTarget] = useState<[number, number, number]>(() => {
+    const back = heroControl.returnTo;
+    return back ? [back.x, terrain.heightAt(back.x, back.z), back.z] : target;
+  });
+
+  useEffect(() => {
+    const back = heroControl.returnTo;
+    if (!back) return;
+    heroControl.returnTo = null;
+    const ground = terrain.heightAt(back.x, back.z);
+    get().camera.position.set(back.x - Math.sin(back.yaw) * RETURN_BACK, ground + RETURN_HEIGHT, back.z - Math.cos(back.yaw) * RETURN_BACK);
+    controls.current?.update();
+  }, [get]);
 
   useFrame(({ camera }, delta) => {
     const c = controls.current;
@@ -58,7 +77,7 @@ export function StrategicCameraControls({ target }: { target: [number, number, n
     <OrbitControls
       ref={controls}
       makeDefault
-      target={target}
+      target={initialTarget}
       enableDamping
       dampingFactor={0.08}
       minDistance={12}

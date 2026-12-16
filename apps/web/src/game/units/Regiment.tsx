@@ -74,7 +74,7 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
       createClickGesture((_, button) => {
         const store = useWorldStore.getState();
         if (button === LEFT_BUTTON && relation === "own") store.selectArmy(armyId);
-        if (button === RIGHT_BUTTON && store.selectedArmyId && store.selectedArmyId !== armyId) orderSelectedArmyToChase(armyId);
+        if (button === RIGHT_BUTTON && (store.heroSelected || (store.selectedArmyId && store.selectedArmyId !== armyId))) orderSelectedArmyToChase(armyId);
       }),
     [armyId, relation],
   );

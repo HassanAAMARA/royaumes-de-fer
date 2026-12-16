@@ -1,6 +1,6 @@
 import type { MapSchema } from "@colyseus/schema";
 import type { Lord, WorldSnapshot } from "@realms/shared";
-import { ArmyState, CastleState, LordState, TreatyState, type WorldState } from "./schema/WorldState.ts";
+import { ArmyState, CastleState, HeroState, LordState, TreatyState, type WorldState } from "./schema/WorldState.ts";
 
 type Fields = Record<string, unknown>;
 
@@ -49,4 +49,5 @@ export function syncState(state: WorldState, snapshot: WorldSnapshot) {
   syncMap(state.armies, snapshot.armies, () => new ArmyState(), updateFlat);
   syncMap(state.treaties, snapshot.treaties, () => new TreatyState(), updateFlat);
   syncMap(state.castles, snapshot.castles, () => new CastleState(), updateFlat);
+  syncMap(state.heroes, snapshot.heroes, () => new HeroState(), updateFlat);
 }

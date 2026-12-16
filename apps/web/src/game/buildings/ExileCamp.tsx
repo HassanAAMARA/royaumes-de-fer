@@ -91,15 +91,37 @@ function CampBanner({ house, position }: { house: House; position: [number, numb
   );
 }
 
-/** Feu de camp : bûches, cercle de pierres, flammes et lumière vacillantes. */
+let glowTexture: THREE.CanvasTexture | null = null;
+
+function getGlowTexture() {
+  if (glowTexture) return glowTexture;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext("2d")!;
+  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gradient.addColorStop(0, "rgba(255,255,255,1)");
+  gradient.addColorStop(0.35, "rgba(255,255,255,0.45)");
+  gradient.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 128, 128);
+  glowTexture = new THREE.CanvasTexture(canvas);
+  glowTexture.colorSpace = THREE.SRGBColorSpace;
+  return glowTexture;
+}
+
+/**
+ * Feu de camp : bûches, cercle de pierres, flammes et halo vacillants.
+ * Le halo est un disque additif et non une lumière : un campement qui apparaît
+ * ne doit pas changer le nombre de lumières (recompilation de tous les shaders).
+ */
 function Campfire({ position }: { position: [number, number, number] }) {
   const flames = useRef<THREE.Group>(null);
-  const light = useRef<THREE.PointLight>(null);
+  const glow = useRef<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>(null);
 
   useFrame(({ clock }) => {
     const t = clock.elapsedTime;
     const flicker = 0.8 + 0.2 * Math.sin(t * 17) * Math.sin(t * 6.1 + 2);
-    if (light.current) light.current.intensity = 90 * flicker;
+    if (glow.current) glow.current.material.opacity = 0.42 * flicker;
     flames.current?.children.forEach((flame, i) => {
       flame.scale.set(1, flicker * (1 + 0.25 * Math.sin(t * 11 + i * 2.1)), 1);
       flame.rotation.y = t * (1 + i * 0.4);
@@ -133,7 +155,10 @@ function Campfire({ position }: { position: [number, number, number] }) {
           <meshBasicMaterial color="#ffd36b" toneMapped={false} />
         </mesh>
       </group>
-      <pointLight ref={light} color="#ff9440" intensity={90} distance={26} decay={2} position-y={1.4} />
+      <mesh ref={glow} rotation-x={-Math.PI / 2} position-y={0.09} renderOrder={2}>
+        <circleGeometry args={[6, 32]} />
+        <meshBasicMaterial map={getGlowTexture()} color="#ff9440" transparent opacity={0.42} blending={THREE.AdditiveBlending} depthWrite={false} toneMapped={false} />
+      </mesh>
     </group>
   );
 }

@@ -3,6 +3,8 @@
 import {
   getUnitCost,
   getUpkeepPerTick,
+  LORD_AURA_ATTACK_BONUS,
+  lordAuraCovers,
   MAX_ARMIES_PER_LORD,
   RESOURCE_IDS,
   SEATS,
@@ -82,6 +84,7 @@ function SelectedArmyPanel({ me }: { me: Lord }) {
   });
   const selectArmy = useWorldStore((s) => s.selectArmy);
   const send = useWorldStore((s) => s.send);
+  const inAura = useWorldStore((s) => (army && s.snapshot ? lordAuraCovers(s.snapshot, army.ownerId, army.x, army.z) : false));
   if (!army) return null;
 
   const def = UNITS[army.unit];
@@ -106,6 +109,7 @@ function SelectedArmyPanel({ me }: { me: Lord }) {
           </span>
         </div>
         {mission && <div className="truncate text-[10px] text-orange-300">{mission}</div>}
+        {inAura && <div className="text-[10px] text-yellow-300">♛ Aura du Seigneur : +{Math.round(LORD_AURA_ATTACK_BONUS * 100)} % attaque</div>}
         <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-black/60">
           <div className="h-full bg-emerald-500 transition-[width]" style={{ width: `${Math.max(2, ratio * 100)}%` }} />
         </div>
@@ -141,7 +145,7 @@ function SelectedArmyPanel({ me }: { me: Lord }) {
 
 export function ActionBar({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) {
   const send = useWorldStore((s) => s.send);
-  const selectArmy = useWorldStore((s) => s.selectArmy);
+  const clearSelection = useWorldStore((s) => s.clearSelection);
   const armyCount = useWorldStore((s) => armiesOf(s.snapshot, s.playerId).length);
   const upkeepPerTick = useWorldStore((s) => getUpkeepPerTick(armiesOf(s.snapshot, s.playerId)));
   const oathbreaker = me.oathbreakerUntilMs > gameTimeMs;
@@ -150,13 +154,13 @@ export function ActionBar({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.target instanceof HTMLInputElement || event.repeat) return;
-      if (event.key === "Escape") selectArmy(null);
+      if (event.key === "Escape") clearSelection();
       const unit = UNIT_TYPES[Number(event.key) - 1];
       if (unit) send({ type: "recruit", unit });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [send, selectArmy]);
+  }, [send, clearSelection]);
 
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-3 z-50 flex flex-col items-center gap-2">
@@ -179,8 +183,8 @@ export function ActionBar({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
         </div>
       </ForgedPanel>
       <div className="text-[10px] tracking-wide text-stone-300/70 [text-shadow:0_1px_2px_#000]">
-        Clic gauche : sélectionner un régiment · Clic droit : marcher, poursuivre ou assiéger · Glisser : pivoter (gauche) ou déplacer la vue
-        (droit) · Molette : zoom
+        Clic gauche : sélectionner un régiment ou votre Seigneur · Clic droit : marcher, poursuivre ou assiéger · Glisser : pivoter (gauche) ou
+        déplacer la vue (droit) · Molette : zoom · V : Vue Incarnée
       </div>
     </div>
   );

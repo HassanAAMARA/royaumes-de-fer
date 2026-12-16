@@ -3,14 +3,21 @@ import {
   CASTLE_MAX_HP,
   castlesOf,
   getNavGrid,
+  getDilemma,
   getProductionPerTick,
   getUnitCost,
   getWorldTerrain,
+  lordAuraCovers,
+  pactInfluenceCost,
+  parseCommand,
   PRESET_HOUSES,
   RIVERS,
   riversFrozen,
+  sanitizeHouse,
   SEATS,
   WorldSim,
+  type House,
+  type LordTraitId,
   type Point,
   type SeatId,
   type WorldEvent,
@@ -160,6 +167,13 @@ const rich = (sim: WorldSim, lordId: string) => {
 
   const p1Castles = castlesOf(sim.state.castles, "p1").length;
   check("le conquérant tient 2 châteaux", p1Castles === 2);
+  const heirHero = sim.state.heroes.p2;
+  check(
+    "le dernier château perdu, l'Héritier remplace le Seigneur au campement",
+    // Le Seigneur a pu tomber une première fois en défendant ses remparts : génération ≥ 2.
+    heirHero?.alive === true && heirHero.generation >= 2 && Math.hypot(heirHero.x - heir.campX, heirHero.z - heir.campZ) < 15,
+    `génération ${heirHero?.generation}, à ${Math.hypot(heirHero.x - heir.campX, heirHero.z - heir.campZ).toFixed(1)} du camp`,
+  );
 
   // L'héritier lève une armée depuis son camp et reprend le siège ancestral.
   rich(sim, "p2");
@@ -212,6 +226,208 @@ const rich = (sim: WorldSim, lordId: string) => {
   const marching = Object.values(sim.state.armies).filter((a) => a.ownerId.startsWith("ai:") && (a.siegeTargetId || a.chaseTargetId));
   const homeGuards = ["crown", "south", "east", "west"].every((s) => armiesOf(sim, aiLordId(s as SeatId)).some((a) => !a.siegeTargetId && !a.chaseTargetId));
   check("chaque IA garde une garnison", homeGuards, `${marching.length} régiments IA en campagne`);
+}
+
+/* ---------------- 6. Traits du Seigneur ---------------- */
+{
+  const withTraits = (seatId: SeatId, traits: LordTraitId[]): House => ({ ...houseFor(seatId), lord: { name: "Lord Test", traits } });
+
+  // Fin Stratège : même trajet, 15 % plus vite.
+  const travelled = (traits: LordTraitId[]) => {
+    const sim = new WorldSim({ allowTimeScale: true });
+    sim.addPlayer("p1", withTraits("north", traits));
+    const army = armiesOf(sim, "p1")[0];
+    sim.handleCommand("p1", { type: "move", armyId: army.id, x: army.x + 40, z: army.z + 10 });
+    let distance = 0;
+    for (let i = 0; i < 8; i++) {
+      const [x, z] = [army.x, army.z];
+      sim.step(250);
+      distance += Math.hypot(army.x - x, army.z - z);
+    }
+    return distance;
+  };
+  const fast = travelled(["strategist", "steward"]);
+  const normal = travelled(["charismatic", "steward"]);
+  check("Fin Stratège : +15 % de vitesse des régiments", Math.abs(fast / normal - 1.15) < 0.01, `${normal.toFixed(2)} → ${fast.toFixed(2)}`);
+
+  // Impitoyable : mêmes assiégeants, 20 % de dégâts en plus.
+  const siegeLoss = (traits: LordTraitId[]) => {
+    const sim = new WorldSim({ allowTimeScale: true });
+    sim.addPlayer("p1", withTraits("north", traits));
+    rich(sim, "p1");
+    for (let i = 0; i < 2; i++) sim.handleCommand("p1", { type: "recruit", unit: "infantry" });
+    sim.debugPlaceHero("p1", SEATS.north.x, SEATS.north.z + 30);
+    const west = SEATS.west;
+    for (const army of armiesOf(sim, aiLordId("west"))) sim.debugPlaceArmy(army.id, west.x + 20, west.z + 150);
+    armiesOf(sim, "p1").forEach((army, i) => {
+      sim.debugPlaceArmy(army.id, west.x + 26, west.z - 6 + i * 6);
+      sim.handleCommand("p1", { type: "siege", armyId: army.id, castleId: "west" });
+    });
+    run(sim, 10_000);
+    return CASTLE_MAX_HP - sim.state.castles.west.hp;
+  };
+  const brutal = siegeLoss(["ruthless", "steward"]);
+  const gentle = siegeLoss(["strategist", "steward"]);
+  check("Impitoyable : +20 % de dégâts de siège", Math.abs(brutal / gentle - 1.2) < 0.01, `${gentle.toFixed(1)} → ${brutal.toFixed(1)} PV`);
+
+  // Charismatique : le Pacte de Sang coûte 7 Influence au lieu de 10.
+  const sim = new WorldSim({ allowTimeScale: true });
+  sim.addPlayer("p1", withTraits("north", ["charismatic", "ruthless"]));
+  sim.addPlayer("p2", withTraits("crown", ["strategist", "ruthless"]));
+  const i1 = sim.state.lords.p1.resources.influence;
+  const i2 = sim.state.lords.p2.resources.influence;
+  sim.handleCommand("p1", { type: "proposePact", targetId: aiLordId("south") });
+  sim.handleCommand("p2", { type: "proposePact", targetId: aiLordId("east") });
+  check(
+    "Charismatique : Pacte de Sang à -30 % d'Influence",
+    pactInfluenceCost(sim.state.lords.p1.house) === 7 &&
+      Math.abs(i1 - sim.state.lords.p1.resources.influence - 7) < 1e-9 &&
+      Math.abs(i2 - sim.state.lords.p2.resources.influence - 10) < 1e-9,
+  );
+
+  // Intendant : +15 % de Vivres et d'Or.
+  const steward = getProductionPerTick(withTraits("north", ["steward", "ruthless"]), "summer");
+  const plain = getProductionPerTick(withTraits("north", ["strategist", "ruthless"]), "summer");
+  check(
+    "Intendant : +15 % de Vivres et d'Or, Acier inchangé",
+    Math.abs(steward.food / plain.food - 1.15) < 1e-9 && Math.abs(steward.gold / plain.gold - 1.15) < 1e-9 && steward.steel === plain.steel,
+  );
+
+  // Validation réseau du Seigneur.
+  const custom = sanitizeHouse({ ...houseFor("north"), lord: { name: "  Lord Aldric ", traits: ["strategist", "ruthless"] } });
+  const tooMany = sanitizeHouse({ ...houseFor("north"), lord: { name: "Lord Aldric", traits: ["strategist", "ruthless", "steward"] } });
+  const twice = sanitizeHouse({ ...houseFor("north"), lord: { name: "Lord Aldric", traits: ["steward", "steward"] } });
+  const legacy = sanitizeHouse({ id: "corbelune", isCustom: false });
+  check("Seigneur valide conservé (nom nettoyé)", custom?.lord.name === "Lord Aldric" && custom.lord.traits.join() === "strategist,ruthless");
+  check("traits invalides : Seigneur par défaut de la Maison", tooMany?.lord.name === "Lord Corvin" && twice?.lord.name === "Lord Corvin" && legacy?.lord.traits.length === 2);
+}
+
+/* ---------------- 7. Le Seigneur sur la carte ---------------- */
+{
+  const sim = new WorldSim({ allowTimeScale: true });
+  sim.addPlayer("p1", houseFor("north"));
+  const hero = sim.state.heroes.p1;
+  const nav = getNavGrid();
+  const terrain = getWorldTerrain();
+  check(
+    "le Seigneur apparaît devant son château principal",
+    !!hero && hero.alive && nav.isPassable(hero.x, hero.z, false) && Math.hypot(hero.x - SEATS.north.x, hero.z - SEATS.north.z) < 40,
+    hero ? `${hero.x.toFixed(0)},${hero.z.toFixed(0)}` : "absent",
+  );
+  check("les seigneurs IA n'ont pas d'avatar", Object.keys(sim.state.heroes).join() === "p1");
+
+  sim.drainEvents();
+  sim.handleCommand("p1", { type: "heroMove", x: 0, z: 400 });
+  check("marche du Seigneur vers la mer refusée", !hero.moving && sim.drainEvents().some((e) => e.type === "notice" && e.tone === "error"));
+
+  // Vue incarnée : cap droit vers la mer, le Seigneur s'arrête (ou longe) la côte sans jamais se mouiller.
+  const toSea = parseCommand({ type: "heroSteer", dx: -3, dz: -4 });
+  check("direction normalisée par la validation réseau", toSea?.type === "heroSteer" && Math.abs(Math.hypot(toSea.dx, toSea.dz) - 1) < 1e-9);
+  let wet = 0;
+  for (let i = 0; i < 400; i++) {
+    if (i % 4 === 0) sim.handleCommand("p1", toSea!);
+    sim.step(250);
+    if (terrain.isWater(hero.x, hero.z) || !nav.isPassable(hero.x, hero.z, false)) wet++;
+  }
+  check("marche directe : jamais dans l'eau, toujours sur l'île", wet === 0 && Math.hypot(hero.x, hero.z) <= 186, `à ${hero.x.toFixed(0)},${hero.z.toFixed(0)}`);
+
+  sim.handleCommand("p1", { type: "heroSteer", dx: 0, dz: 0 });
+  sim.step(250);
+  check("arrêt sur consigne nulle", !hero.moving);
+  sim.handleCommand("p1", { type: "heroSteer", dx: 1, dz: 0 });
+  for (let i = 0; i < 12; i++) sim.step(250);
+  const [sx, sz] = [hero.x, hero.z];
+  sim.step(250);
+  check("sans consigne renouvelée, le Seigneur s'arrête (perte de connexion)", !hero.moving && hero.x === sx && hero.z === sz);
+
+  // Aura : +10 % d'attaque pour les régiments proches du Seigneur.
+  const damageWithHero = (heroOffset: number) => {
+    const s = new WorldSim({ allowTimeScale: true });
+    s.addPlayer("p1", houseFor("north"));
+    const mine = armiesOf(s, "p1")[0];
+    const [foe, archers] = armiesOf(s, aiLordId("crown"));
+    const spot: Point = [-60, -40];
+    s.debugPlaceArmy(mine.id, ...spot);
+    s.debugPlaceArmy(foe.id, spot[0] + 5, spot[1]);
+    s.debugPlaceArmy(archers.id, 150, 120);
+    s.debugPlaceHero("p1", spot[0] - heroOffset, spot[1]);
+    const before = foe.count;
+    s.step(1000);
+    return {
+      loss: before - (s.state.armies[foe.id]?.count ?? 0),
+      covered: lordAuraCovers(s.state, "p1", mine.x, mine.z),
+    };
+  };
+  const near = damageWithHero(15);
+  const far = damageWithHero(120);
+  check("aura du Seigneur : +10 % d'attaque à proximité", near.covered && !far.covered && Math.abs(near.loss / far.loss - 1.1) < 0.01, `${far.loss.toFixed(3)} → ${near.loss.toFixed(3)}`);
+
+  // Le Seigneur tombe au combat : son Héritier reprend l'épée.
+  const s = new WorldSim({ allowTimeScale: true });
+  s.addPlayer("p1", houseFor("north"));
+  const foes = armiesOf(s, aiLordId("crown"));
+  const trap: Point = [-60, -40];
+  s.debugPlaceHero("p1", ...trap);
+  foes.forEach((army, i) => s.debugPlaceArmy(army.id, trap[0] + 3 + i * 2, trap[1] + 2));
+  for (const army of armiesOf(s, "p1")) s.debugPlaceArmy(army.id, SEATS.north.x, SEATS.north.z + 60);
+  const events = run(s, 240_000, (e) => e.type === "heroFallen");
+  const fallen = events.find((e): e is Extract<WorldEvent, { type: "heroFallen" }> => e.type === "heroFallen");
+  const dead = s.state.heroes.p1;
+  check("le Seigneur peut tomber au combat", !!fallen && !dead.alive && fallen.killerId === aiLordId("crown"), fallen ? `${fallen.fallenName} → ${fallen.heirName}` : "");
+  check("l'Héritier porte le nom du père et un numéro de règne", fallen?.heirName === "Lord Corvin II" && dead.generation === 2);
+  run(s, 21_000);
+  const heir = s.state.heroes.p1;
+  check(
+    "l'Héritier reprend l'épée devant le château après le deuil",
+    heir.alive && heir.hp === heir.maxHp && Math.hypot(heir.x - SEATS.north.x, heir.z - SEATS.north.z) < 40,
+  );
+}
+
+/* ---------------- 8. Conseil Restreint ---------------- */
+{
+  const sim = new WorldSim({ allowTimeScale: true });
+  sim.addPlayer("p1", { ...houseFor("north"), lord: { name: "Lord Aldric", traits: ["ruthless", "steward"] } });
+  const lord = sim.state.lords.p1;
+  check("premier Conseil prévu entre 2 et 3 minutes", lord.nextCouncilMs >= 120_000 && lord.nextCouncilMs <= 180_000, `${(lord.nextCouncilMs / 1000).toFixed(0)} s`);
+  sim.state.timeScale = 10;
+  run(sim, 110_000);
+  check("pas de Conseil avant 2 minutes", lord.councilId === "");
+  run(sim, 75_000);
+  check("le Conseil Restreint se réunit", lord.councilId !== "" && !!getDilemma(lord.councilId), lord.councilId);
+
+  // Dilemme de l'espion, imposé pour vérifier ses effets.
+  Object.assign(lord, { councilId: "spy", councilExpiresMs: sim.state.gameTimeMs + 60_000 });
+  sim.handleCommand("p1", { type: "councilChoice", councilId: "granary", choice: 0 });
+  check("réponse à un autre dilemme ignorée", lord.councilId === "spy");
+
+  lord.resources = { gold: 10, food: 0, steel: 0, influence: 0 };
+  sim.drainEvents();
+  sim.handleCommand("p1", { type: "councilChoice", councilId: "spy", choice: 1 });
+  check("choix trop coûteux refusé, le Conseil reste ouvert", lord.councilId === "spy" && sim.drainEvents().some((e) => e.type === "notice" && e.tone === "error"));
+
+  lord.resources = { gold: 100, food: 0, steel: 0, influence: 0 };
+  const now = sim.state.gameTimeMs;
+  sim.handleCommand("p1", { type: "councilChoice", councilId: "spy", choice: 0 });
+  check("exécution publique : +15 Influence, +10 pour un Impitoyable", lord.resources.influence === 25, String(lord.resources.influence));
+  check("tension accrue après l'exécution", lord.unrestUntilMs === now + 60_000);
+  check("prochain Conseil dans 2 à 3 minutes", lord.councilId === "" && lord.nextCouncilMs >= now + 120_000 && lord.nextCouncilMs <= now + 180_000);
+  const calm = getProductionPerTick(lord.house, "summer", 1);
+  const tense = getProductionPerTick(lord.house, "summer", 1, { unrest: true });
+  check("la tension réduit la production de 25 %", Math.abs(tense.gold / calm.gold - 0.75) < 1e-9);
+
+  Object.assign(lord, { councilId: "spy", councilExpiresMs: sim.state.gameTimeMs + 60_000 });
+  sim.handleCommand("p1", { type: "councilChoice", councilId: "spy", choice: 1 });
+  check("soudoyer l'espion : +80 Acier pour 50 Or", lord.resources.steel === 80 && lord.resources.gold === 50);
+
+  Object.assign(lord, { councilId: "deserters", councilExpiresMs: sim.state.gameTimeMs + 60_000 });
+  const before = armiesOf(sim, "p1").length;
+  sim.handleCommand("p1", { type: "councilChoice", councilId: "deserters", choice: 0 });
+  check("enrôler les déserteurs rallie un régiment", armiesOf(sim, "p1").length === before + 1);
+
+  Object.assign(lord, { councilId: "tournament", councilExpiresMs: sim.state.gameTimeMs + 5_000 });
+  sim.drainEvents();
+  const expired = run(sim, 10_000);
+  check("sans décision, le Conseil se disperse", lord.councilId === "" && expired.some((e) => e.type === "notice" && e.message.includes("dispersé")));
 }
 
 console.log(failures === 0 ? "\nTous les scénarios passent." : `\n${failures} échec(s).`);

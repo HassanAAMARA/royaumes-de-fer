@@ -164,9 +164,6 @@ export function Castle({ position, rotationY = 0, heraldry, bannerPhase = 0 }: C
 
       <Part geometry={g.pole} material={m.iron} position={[0, keep.height + 4, keep.z]} />
       <Banner heraldry={heraldry} phase={bannerPhase} position={[0.12, keep.height + 6.4, keep.z]} />
-
-      {/* Braseros de la cour */}
-      <pointLight color="#ff9a3c" intensity={160} distance={45} decay={2} position={[0, 6, 8]} />
     </group>
   );
 }

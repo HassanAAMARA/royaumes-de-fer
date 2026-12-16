@@ -10,11 +10,21 @@ import {
   siegeRange,
 } from "../castles";
 import {
+  COUNCIL_DILEMMAS,
+  COUNCIL_MAX_INTERVAL_MS,
+  COUNCIL_MIN_INTERVAL_MS,
+  COUNCIL_TTL_MS,
+  councilCost,
+  FERVOR_ATTACK_BONUS,
+  getDilemma,
+  resolveChoiceEffect,
+  type CouncilDilemma,
+} from "../council";
+import {
   BETRAYAL_ATTACK_BONUS,
   BETRAYAL_FRENZY_MS,
   OATHBREAKER_BOUNTY_GOLD,
   OATHBREAKER_MS,
-  PACT_INFLUENCE_COST,
   PACT_PROPOSAL_TTL_MS,
 } from "../diplomacy";
 import {
@@ -26,6 +36,22 @@ import {
   subtractCost,
 } from "../economy";
 import { getPresetHouseForSeat, SEAT_IDS, type House, type SeatId } from "../houses";
+import {
+  armySpeedMultiplier,
+  HERO_DAMAGE_PER_TICK,
+  HERO_DEFENSE,
+  HERO_MAX_HP,
+  HERO_RANGE,
+  HERO_REGEN_PER_TICK,
+  HERO_RESPAWN_MS,
+  HERO_SPEED,
+  HERO_STEER_TIMEOUT_MS,
+  heroDisplayName,
+  heroTargetId,
+  LORD_AURA_ATTACK_BONUS,
+  pactInfluenceCost,
+  siegeDamageMultiplier,
+} from "../lord";
 import { clampToMap, rallyPoint, SEATS, seatFacing } from "../map";
 import { RESOURCE_IDS, STARTING_RESOURCES, TICK_MS } from "../resources";
 import { getSeasonState, riversFrozen, type Season } from "../seasons";
@@ -36,15 +62,19 @@ import {
   capitalOf,
   castlesOf,
   findTreatyBetween,
+  lordAnchor,
+  lordAuraCovers,
   treatyPartner,
   type Army,
   type Castle,
   type Command,
+  type Hero,
   type Lord,
   type NoticeTone,
   type WorldEvent,
   type WorldSnapshot,
 } from "../world";
+import { steerHero } from "./heroMotion";
 
 const MAX_TIME_SCALE = 60;
 /** Soldats tués par tick = effectif × attaque × COMBAT_RATE / défense adverse. */
@@ -70,6 +100,26 @@ const AI_UNIT_WEIGHTS: [UnitType, number][] = [
 
 /** Un campement d'exil se dresse loin des châteaux, à l'orée d'une forêt. */
 const CAMP_MIN_CASTLE_DISTANCE = 55;
+/** Le Seigneur se tient devant la porte de son château principal. */
+const HERO_GATE_DISTANCE = 32;
+/** Les derniers dilemmes soumis ne reviennent pas tout de suite. */
+const COUNCIL_MEMORY = 3;
+
+function createRandom(initial: number) {
+  let seed = initial >>> 0;
+  return () => {
+    seed = (seed + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+interface Mover {
+  x: number;
+  z: number;
+  heading: number;
+}
 
 export interface WorldSimOptions {
   /** Autorise l'accélération du temps (outil de développement). */
@@ -94,26 +144,28 @@ type AiTarget = { kind: "army"; id: string; lordId: string } | { kind: "castle";
  * Exécutée par le serveur Colyseus (source de vérité) ou localement en mode solo.
  */
 export class WorldSim {
-  readonly state: WorldSnapshot = { gameTimeMs: 0, timeScale: 1, lords: {}, armies: {}, treaties: {}, castles: {} };
+  readonly state: WorldSnapshot = { gameTimeMs: 0, timeScale: 1, lords: {}, armies: {}, treaties: {}, castles: {}, heroes: {} };
   private events: WorldEvent[] = [];
   private nextId = 1;
+  /** Trajets des régiments (clé : id du régiment) et des Seigneurs (clé : « hero:<id> »). */
   private readonly paths = new Map<string, Point[]>();
   private readonly brains = new Map<string, AiBrain>();
   /** Un nouveau venu n'est pas pris pour cible par les offensives IA pendant ce délai. */
   private readonly protectedUntil = new Map<string, number>();
+  /** Direction de marche continue des Seigneurs en vue incarnée. */
+  private readonly steering = new Map<string, { dx: number; dz: number; untilMs: number }>();
+  private readonly recentDilemmas = new Map<string, string[]>();
   private campSites: Point[] | null = null;
   private frozen = false;
   private crownedLordId: string | null = null;
   private random: () => number;
+  /** Tirages du Conseil séparés de ceux de l'IA : ajouter un joueur ne change pas le comportement des IA. */
+  private councilRandom: () => number;
 
   constructor(private readonly options: WorldSimOptions = {}) {
-    let seed = (options.seed ?? 0x5eed) >>> 0;
-    this.random = () => {
-      seed = (seed + 0x6d2b79f5) >>> 0;
-      let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
+    const seed = options.seed ?? 0x5eed;
+    this.random = createRandom(seed);
+    this.councilRandom = createRandom(seed ^ 0xc0c0a);
     for (const seatId of SEAT_IDS) {
       const lord = this.createAiLord(seatId);
       this.state.castles[seatId] = { id: seatId, ownerId: lord.id, hp: CASTLE_MAX_HP, maxHp: CASTLE_MAX_HP, besieged: false };
@@ -143,11 +195,17 @@ export class WorldSim {
       exiled: false,
       campX: 0,
       campZ: 0,
+      unrestUntilMs: 0,
+      fervorUntilMs: 0,
+      councilId: "",
+      councilExpiresMs: 0,
+      nextCouncilMs: this.state.gameTimeMs + this.councilInterval(),
     };
     this.state.lords[playerId] = lord;
     Object.assign(castle, { ownerId: playerId, hp: castle.maxHp, besieged: false });
     if (castlesOf(this.state.castles, previousOwner).length === 0) this.removeLord(previousOwner);
     this.spawnArmy(playerId, "infantry");
+    this.spawnHero(lord);
     this.protectedUntil.set(playerId, this.state.gameTimeMs + AI_GRACE_MS);
 
     if (seatId !== house.seatId) {
@@ -210,7 +268,187 @@ export class WorldSim {
         if (!this.options.allowTimeScale) return this.notice(lord.id, "error", "Accélération du temps désactivée.");
         this.state.timeScale = Math.min(MAX_TIME_SCALE, Math.max(1, Math.round(command.timeScale)));
         return;
+      case "heroMove":
+        return this.orderHeroMove(lord, command.x, command.z);
+      case "heroSteer":
+        return this.steerHeroCommand(lord, command.dx, command.dz);
+      case "councilChoice":
+        return this.resolveCouncil(lord, command.councilId, command.choice);
     }
+  }
+
+  /* ------------------------------ Seigneur incarné ------------------------------ */
+
+  private livingHero(lord: Lord): Hero | null {
+    const hero = this.state.heroes[lord.id];
+    return hero?.alive ? hero : null;
+  }
+
+  private orderHeroMove(lord: Lord, x: number, z: number) {
+    const hero = this.livingHero(lord);
+    if (!hero) return this.notice(lord.id, "error", "Votre Seigneur est tombé : l'Héritier n'a pas encore pris l'épée.");
+    const nav = getNavGrid();
+    const [tx, tz] = clampToMap(x, z);
+    if (!nav.isPassable(tx, tz, this.frozen)) {
+      const river = getWorldTerrain().isRiver(tx, tz);
+      return this.notice(lord.id, "error", river ? "La rivière n'est franchissable qu'une fois gelée, en plein hiver." : "Votre Seigneur ne sait pas marcher sur l'eau.");
+    }
+    const path = nav.findPath([hero.x, hero.z], [tx, tz], this.frozen);
+    if (!path) return this.notice(lord.id, "error", "Aucun chemin praticable jusque-là.");
+    this.steering.delete(hero.id);
+    this.paths.set(heroTargetId(hero.id), path);
+    hero.targetX = tx;
+    hero.targetZ = tz;
+    hero.moving = true;
+  }
+
+  private steerHeroCommand(lord: Lord, dx: number, dz: number) {
+    const hero = this.livingHero(lord);
+    if (!hero) return;
+    if (dx === 0 && dz === 0) {
+      this.steering.delete(hero.id);
+      if (!this.paths.has(heroTargetId(hero.id))) hero.moving = false;
+      return;
+    }
+    this.paths.delete(heroTargetId(hero.id));
+    this.steering.set(hero.id, { dx, dz, untilMs: this.state.gameTimeMs + HERO_STEER_TIMEOUT_MS * this.state.timeScale });
+  }
+
+  private spawnHero(lord: Lord) {
+    const [x, z, heading] = this.heroSpawnPoint(lord);
+    const previous = this.state.heroes[lord.id];
+    this.state.heroes[lord.id] = {
+      id: lord.id,
+      ownerId: lord.id,
+      x,
+      z,
+      heading,
+      moving: false,
+      targetX: x,
+      targetZ: z,
+      hp: HERO_MAX_HP,
+      maxHp: HERO_MAX_HP,
+      fighting: false,
+      alive: true,
+      respawnAtMs: 0,
+      generation: previous?.generation ?? 1,
+    };
+    this.paths.delete(heroTargetId(lord.id));
+    this.steering.delete(lord.id);
+  }
+
+  /** Devant la porte du château principal, ou au cœur du campement d'exil. */
+  private heroSpawnPoint(lord: Lord): [number, number, number] {
+    const nav = getNavGrid();
+    const anchor = lordAnchor(this.state, lord);
+    if (anchor.castleId) {
+      const [fx, fz] = seatFacing(anchor.castleId);
+      const spot = nav.nearestPassable(anchor.x + fx * HERO_GATE_DISTANCE, anchor.z + fz * HERO_GATE_DISTANCE, false);
+      const [x, z] = spot ?? rallyPoint(anchor.castleId, 0);
+      return [x, z, Math.atan2(fx, fz)];
+    }
+    const [x, z] = nav.nearestPassable(anchor.x + 4, anchor.z + 4, false) ?? [anchor.x, anchor.z];
+    return [x, z, Math.atan2(-anchor.x, -anchor.z)];
+  }
+
+  /** Le Seigneur tombe : son Héritier reprendra l'épée après un temps de deuil. */
+  private heroFalls(hero: Hero, killerId: string | null) {
+    const lord = this.state.lords[hero.ownerId];
+    if (!lord) return;
+    const fallenName = heroDisplayName(lord.house.lord.name, hero.generation);
+    Object.assign(hero, {
+      generation: hero.generation + 1,
+      alive: false,
+      hp: 0,
+      moving: false,
+      fighting: false,
+      respawnAtMs: this.state.gameTimeMs + HERO_RESPAWN_MS,
+    });
+    this.paths.delete(heroTargetId(hero.id));
+    this.steering.delete(hero.id);
+    this.events.push({
+      type: "heroFallen",
+      lordId: lord.id,
+      killerId,
+      fallenName,
+      heirName: heroDisplayName(lord.house.lord.name, hero.generation),
+      respawnInMs: HERO_RESPAWN_MS,
+    });
+  }
+
+  private reviveHeroes(now: number) {
+    for (const hero of Object.values(this.state.heroes)) {
+      if (hero.alive || now < hero.respawnAtMs) continue;
+      const lord = this.state.lords[hero.ownerId];
+      if (!lord) continue;
+      this.spawnHero(lord);
+      const where = lord.exiled ? "au campement d'exil" : `devant ${SEATS[capitalOf(this.state, lord)?.id ?? lord.seatId].name}`;
+      this.notice(lord.id, "success", `${heroDisplayName(lord.house.lord.name, hero.generation)} relève l'épée de son père ${where}.`);
+    }
+  }
+
+  /* ------------------------------ Conseil Restreint ------------------------------ */
+
+  private councilInterval() {
+    return COUNCIL_MIN_INTERVAL_MS + this.councilRandom() * (COUNCIL_MAX_INTERVAL_MS - COUNCIL_MIN_INTERVAL_MS);
+  }
+
+  private runCouncil(lord: Lord, now: number) {
+    if (lord.kind !== "player") return;
+    if (lord.councilId) {
+      if (now < lord.councilExpiresMs) return;
+      lord.councilId = "";
+      lord.nextCouncilMs = now + this.councilInterval();
+      this.notice(lord.id, "info", "Faute de décision, le Conseil Restreint s'est dispersé.");
+      return;
+    }
+    if (now < lord.nextCouncilMs) return;
+    const dilemma = this.pickDilemma(lord);
+    lord.councilId = dilemma.id;
+    lord.councilExpiresMs = now + COUNCIL_TTL_MS;
+    const recent = [...(this.recentDilemmas.get(lord.id) ?? []), dilemma.id].slice(-COUNCIL_MEMORY);
+    this.recentDilemmas.set(lord.id, recent);
+  }
+
+  /** Les dilemmes liés aux traits du Seigneur reviennent plus souvent. */
+  private pickDilemma(lord: Lord): CouncilDilemma {
+    const recent = this.recentDilemmas.get(lord.id) ?? [];
+    const pool = COUNCIL_DILEMMAS.filter((d) => !recent.includes(d.id));
+    const weights = pool.map((d) => 1 + 2 * d.traits.filter((t) => lord.house.lord.traits.includes(t)).length);
+    let roll = this.councilRandom() * weights.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < pool.length; i++) {
+      roll -= weights[i];
+      if (roll <= 0) return pool[i];
+    }
+    return pool[pool.length - 1];
+  }
+
+  private resolveCouncil(lord: Lord, councilId: string, choiceIndex: 0 | 1) {
+    if (!lord.councilId || lord.councilId !== councilId) return;
+    const dilemma = getDilemma(councilId);
+    if (!dilemma) return;
+    const choice = dilemma.choices[choiceIndex];
+    const effect = resolveChoiceEffect(choice, lord.house);
+    const missing = findMissingResource(lord.resources, councilCost(effect));
+    if (missing) return this.notice(lord.id, "error", `Il vous manque ${missing} pour trancher ainsi.`);
+
+    const now = this.state.gameTimeMs;
+    const resources = { ...lord.resources };
+    for (const id of RESOURCE_IDS) resources[id] = Math.max(0, resources[id] + (effect.resources?.[id] ?? 0));
+    lord.resources = resources;
+    if (effect.unrestMs) lord.unrestUntilMs = Math.max(now, lord.unrestUntilMs) + effect.unrestMs;
+    if (effect.fervorMs) lord.fervorUntilMs = Math.max(now, lord.fervorUntilMs) + effect.fervorMs;
+    let recruitNote = "";
+    if (effect.recruit) {
+      if (this.armiesOf(lord.id).length < MAX_ARMIES_PER_LORD) {
+        this.spawnArmy(lord.id, effect.recruit);
+      } else {
+        recruitNote = " Votre ost est complet : la compagnie repart.";
+      }
+    }
+    lord.councilId = "";
+    lord.nextCouncilMs = now + this.councilInterval();
+    this.notice(lord.id, "success", `Le Conseil Restreint a tranché : « ${choice.label} ».${recruitNote}`);
   }
 
   private ownArmy(lord: Lord, armyId: string) {
@@ -331,10 +569,11 @@ export class WorldSim {
       const message = existing.status === "active" ? "Vous êtes déjà liés par le sang." : "Une proposition est déjà en cours.";
       return this.notice(lord.id, "info", message);
     }
-    if (lord.resources.influence < PACT_INFLUENCE_COST) {
-      return this.notice(lord.id, "error", `Il faut ${PACT_INFLUENCE_COST} Influence pour proposer un Pacte de Sang.`);
+    const cost = pactInfluenceCost(lord.house);
+    if (lord.resources.influence < cost) {
+      return this.notice(lord.id, "error", `Il faut ${cost} Influence pour proposer un Pacte de Sang.`);
     }
-    lord.resources = { ...lord.resources, influence: lord.resources.influence - PACT_INFLUENCE_COST };
+    lord.resources = { ...lord.resources, influence: lord.resources.influence - cost };
 
     if (target.kind === "ai") {
       if (this.isOathbreaker(lord)) {
@@ -406,11 +645,13 @@ export class WorldSim {
       const nextTick = (Math.floor(cursor / TICK_MS) + 1) * TICK_MS;
       if (nextTick > end) break;
       this.moveArmies(nextTick - cursor);
+      this.moveHeroes(nextTick - cursor);
       cursor = nextTick;
       this.state.gameTimeMs = cursor;
       this.tick(cursor);
     }
     this.moveArmies(end - cursor);
+    this.moveHeroes(end - cursor);
     this.state.gameTimeMs = end;
   }
 
@@ -432,24 +673,8 @@ export class WorldSim {
       if (army.fighting && (army.siegeTargetId || army.chaseTargetId)) continue;
 
       const path = this.paths.get(army.id) ?? [[army.targetX, army.targetZ] as Point];
-      let budget = (UNITS[army.unit].speed * dtMs) / 1000;
-      while (budget > 0 && path.length > 0) {
-        const [wx, wz] = path[0];
-        const dx = wx - army.x;
-        const dz = wz - army.z;
-        const distance = Math.hypot(dx, dz);
-        if (distance > 1e-6) army.heading = Math.atan2(dx, dz);
-        if (distance <= budget) {
-          army.x = wx;
-          army.z = wz;
-          budget -= distance;
-          path.shift();
-        } else {
-          army.x += (dx / distance) * budget;
-          army.z += (dz / distance) * budget;
-          budget = 0;
-        }
-      }
+      const speed = UNITS[army.unit].speed * armySpeedMultiplier(this.state.lords[army.ownerId]?.house);
+      this.followPath(army, path, (speed * dtMs) / 1000);
       if (path.length === 0) {
         this.paths.delete(army.id);
         army.moving = false;
@@ -459,11 +684,66 @@ export class WorldSim {
     }
   }
 
+  /** Avance le long des points de passage (consommés au fur et à mesure). */
+  private followPath(mover: Mover, path: Point[], budget: number) {
+    while (budget > 0 && path.length > 0) {
+      const [wx, wz] = path[0];
+      const dx = wx - mover.x;
+      const dz = wz - mover.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance > 1e-6) mover.heading = Math.atan2(dx, dz);
+      if (distance <= budget) {
+        mover.x = wx;
+        mover.z = wz;
+        budget -= distance;
+        path.shift();
+      } else {
+        mover.x += (dx / distance) * budget;
+        mover.z += (dz / distance) * budget;
+        budget = 0;
+      }
+    }
+  }
+
+  private moveHeroes(dtMs: number) {
+    if (dtMs <= 0) return;
+    const now = this.state.gameTimeMs;
+    for (const hero of Object.values(this.state.heroes)) {
+      if (!hero.alive) continue;
+      const budget = (HERO_SPEED * dtMs) / 1000;
+
+      const steer = this.steering.get(hero.id);
+      if (steer && steer.untilMs < now) this.steering.delete(hero.id);
+      if (steer && steer.untilMs >= now) {
+        const result = steerHero(hero.x, hero.z, steer.dx, steer.dz, budget, this.frozen);
+        Object.assign(hero, { x: result.x, z: result.z, targetX: result.x, targetZ: result.z, moving: true });
+        hero.heading = Math.atan2(steer.dx, steer.dz);
+        continue;
+      }
+
+      const key = heroTargetId(hero.id);
+      const path = this.paths.get(key);
+      if (!path) {
+        hero.moving = false;
+        continue;
+      }
+      this.followPath(hero, path, budget);
+      if (path.length === 0) {
+        this.paths.delete(key);
+        hero.moving = false;
+      }
+    }
+  }
+
   private tick(now: number) {
     const { season } = getSeasonState(now);
     this.updateFreeze(now);
     this.expireProposals(now);
-    for (const lord of Object.values(this.state.lords)) this.runEconomy(lord, season);
+    for (const lord of Object.values(this.state.lords)) {
+      this.runEconomy(lord, season);
+      this.runCouncil(lord, now);
+    }
+    this.reviveHeroes(now);
     this.updateOrders();
     this.resolveCombat(now);
     this.runAi(now);
@@ -485,11 +765,23 @@ export class WorldSim {
         this.notice(army.ownerId, "info", "Le dégel a rompu la glace : un régiment s'arrête au bord de la rivière.");
       }
     }
+    for (const hero of Object.values(this.state.heroes)) {
+      const key = heroTargetId(hero.id);
+      if (!this.paths.has(key)) continue;
+      const path = getNavGrid().findPath([hero.x, hero.z], [hero.targetX, hero.targetZ], false);
+      if (path) {
+        this.paths.set(key, path);
+      } else {
+        this.paths.delete(key);
+        hero.moving = false;
+      }
+    }
   }
 
   private runEconomy(lord: Lord, season: Season) {
     const castleCount = castlesOf(this.state.castles, lord.id).length;
-    const resources = addResources(lord.resources, getProductionPerTick(lord.house, season, castleCount));
+    const unrest = lord.unrestUntilMs > this.state.gameTimeMs;
+    const resources = addResources(lord.resources, getProductionPerTick(lord.house, season, castleCount, { unrest }));
     const armies = this.armiesOf(lord.id);
     resources.food -= getUpkeepPerTick(armies);
 
@@ -550,17 +842,21 @@ export class WorldSim {
       army.besieging = false;
       army.engagedId = "";
     }
+    const heroes = Object.values(this.state.heroes).filter((h) => h.alive);
+    for (const hero of heroes) hero.fighting = false;
+    const heroHits = new Map<string, { damage: number; topDamage: number; killerId: string }>();
 
     const hits = new Map<string, { damage: number; topDamage: number; killerId: string }>();
-    const hit = (armyId: string, damage: number, killerId: string) => {
-      const entry = hits.get(armyId) ?? { damage: 0, topDamage: 0, killerId };
+    const record = (into: typeof hits, id: string, damage: number, killerId: string) => {
+      const entry = into.get(id) ?? { damage: 0, topDamage: 0, killerId };
       entry.damage += damage;
       if (damage > entry.topDamage) {
         entry.topDamage = damage;
         entry.killerId = killerId;
       }
-      hits.set(armyId, entry);
+      into.set(id, entry);
     };
+    const hit = (armyId: string, damage: number, killerId: string) => record(hits, armyId, damage, killerId);
     const siegeDamage = new Map<SeatId, Map<string, number>>();
 
     for (const attacker of armies) {
@@ -575,7 +871,25 @@ export class WorldSim {
           target = other;
         }
       }
-      const multiplier = this.attackMultiplier(attacker.ownerId, now);
+      const multiplier = this.attackMultiplier(attacker, now);
+
+      // Le Seigneur ennemi est une cible comme une autre, s'il est le plus proche.
+      let heroTarget: Hero | null = null;
+      for (const hero of heroes) {
+        if (!this.areHostile(attacker.ownerId, hero.ownerId)) continue;
+        const d = Math.hypot(hero.x - attacker.x, hero.z - attacker.z);
+        if (d <= def.range && d < nearest) {
+          nearest = d;
+          heroTarget = hero;
+        }
+      }
+      if (heroTarget) {
+        attacker.fighting = true;
+        attacker.engagedId = heroTargetId(heroTarget.id);
+        heroTarget.fighting = true;
+        record(heroHits, heroTarget.id, (attacker.count * def.attack * multiplier * COMBAT_RATE) / HERO_DEFENSE, attacker.ownerId);
+        continue;
+      }
 
       if (target) {
         attacker.fighting = true;
@@ -595,10 +909,29 @@ export class WorldSim {
       attacker.besieging = true;
       attacker.engagedId = castleTargetId(castle.id);
       const byLord = siegeDamage.get(castle.id) ?? new Map<string, number>();
-      byLord.set(attacker.ownerId, (byLord.get(attacker.ownerId) ?? 0) + attacker.count * def.siege * multiplier * SIEGE_RATE);
+      const ruthless = siegeDamageMultiplier(this.state.lords[attacker.ownerId]?.house);
+      byLord.set(attacker.ownerId, (byLord.get(attacker.ownerId) ?? 0) + attacker.count * def.siege * multiplier * ruthless * SIEGE_RATE);
       siegeDamage.set(castle.id, byLord);
       // La garnison riposte depuis les remparts.
       hit(attacker.id, (CASTLE_DEFENSE_PER_TICK * (0.4 + 0.6 * (castle.hp / castle.maxHp))) / def.defense, castle.ownerId);
+    }
+
+    // Le Seigneur frappe de sa grande épée le régiment ennemi le plus proche.
+    for (const hero of heroes) {
+      let target: Army | null = null;
+      let nearest = HERO_RANGE;
+      for (const army of armies) {
+        if (!this.areHostile(hero.ownerId, army.ownerId)) continue;
+        const d = Math.hypot(army.x - hero.x, army.z - hero.z);
+        if (d <= nearest) {
+          nearest = d;
+          target = army;
+        }
+      }
+      if (!target) continue;
+      hero.fighting = true;
+      target.fighting = true;
+      hit(target.id, (HERO_DAMAGE_PER_TICK * this.attackMultiplier(hero, now)) / UNITS[target.unit].defense, hero.ownerId);
     }
 
     for (const [armyId, entry] of hits) {
@@ -606,6 +939,16 @@ export class WorldSim {
       if (!army) continue;
       army.count -= entry.damage;
       if (army.count < ARMY_REMOVAL_THRESHOLD) this.destroyArmy(army, entry.killerId);
+    }
+
+    for (const hero of heroes) {
+      const entry = heroHits.get(hero.id);
+      if (!entry) {
+        if (!hero.fighting) hero.hp = Math.min(hero.maxHp, hero.hp + HERO_REGEN_PER_TICK);
+        continue;
+      }
+      hero.hp -= entry.damage;
+      if (hero.hp <= 0) this.heroFalls(hero, entry.killerId);
     }
 
     for (const castle of Object.values(this.state.castles)) {
@@ -681,7 +1024,13 @@ export class WorldSim {
     for (const id of RESOURCE_IDS) resources[id] *= HEIR_RESOURCE_RATIO;
     lord.resources = resources;
     this.spawnArmy(lord.id, "infantry");
+
+    // Le Seigneur périt avec son dernier château : son Héritier se dresse au campement.
+    const hero = this.state.heroes[lord.id];
+    if (hero) hero.generation += hero.alive ? 1 : 0;
+    this.spawnHero(lord);
     this.events.push({ type: "lordFallen", lordId: lord.id, killerId, campX, campZ });
+    this.notice(lord.id, "info", `${heroDisplayName(lord.house.lord.name, this.state.heroes[lord.id].generation)} relève la bannière au campement d'exil.`);
   }
 
   /** Orée de forêt praticable, loin des châteaux ennemis mais pas trop des terres ancestrales. */
@@ -855,9 +1204,14 @@ export class WorldSim {
     return findTreatyBetween(this.state.treaties, a, b)?.status !== "active";
   }
 
-  private attackMultiplier(lordId: string, now: number) {
-    const lord = this.state.lords[lordId];
-    return lord && lord.frenzyUntilMs > now ? 1 + BETRAYAL_ATTACK_BONUS : 1;
+  /** Furie du traître, Ferveur du Conseil et aura du Seigneur s'additionnent. */
+  private attackMultiplier(unit: { ownerId: string; x: number; z: number }, now: number) {
+    const lord = this.state.lords[unit.ownerId];
+    let multiplier = 1;
+    if (lord && lord.frenzyUntilMs > now) multiplier += BETRAYAL_ATTACK_BONUS;
+    if (lord && lord.fervorUntilMs > now) multiplier += FERVOR_ATTACK_BONUS;
+    if (lordAuraCovers(this.state, unit.ownerId, unit.x, unit.z)) multiplier += LORD_AURA_ATTACK_BONUS;
+    return multiplier;
   }
 
   private isOathbreaker(lord: Lord) {
@@ -891,6 +1245,11 @@ export class WorldSim {
       exiled: false,
       campX: 0,
       campZ: 0,
+      unrestUntilMs: 0,
+      fervorUntilMs: 0,
+      councilId: "",
+      councilExpiresMs: 0,
+      nextCouncilMs: 0,
     };
     this.state.lords[id] = lord;
     return lord;
@@ -903,6 +1262,10 @@ export class WorldSim {
 
   private removeLord(lordId: string) {
     delete this.state.lords[lordId];
+    delete this.state.heroes[lordId];
+    this.paths.delete(heroTargetId(lordId));
+    this.steering.delete(lordId);
+    this.recentDilemmas.delete(lordId);
     this.brains.delete(lordId);
     this.protectedUntil.delete(lordId);
     for (const army of this.armiesOf(lordId)) {
@@ -981,5 +1344,16 @@ export class WorldSim {
     army.z = army.targetZ = z;
     army.moving = false;
     this.paths.delete(army.id);
+  }
+
+  /** Force la position du Seigneur d'un joueur (scénarios de test uniquement). */
+  debugPlaceHero(lordId: string, x: number, z: number) {
+    const hero = this.state.heroes[lordId];
+    if (!hero) return;
+    hero.x = hero.targetX = x;
+    hero.z = hero.targetZ = z;
+    hero.moving = false;
+    this.paths.delete(heroTargetId(lordId));
+    this.steering.delete(lordId);
   }
 }

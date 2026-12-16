@@ -1,3 +1,4 @@
+import type { LordProfile } from "./lord";
 import { RESOURCES, type ResourceId } from "./resources";
 import { UNITS, type UnitType } from "./units";
 
@@ -25,6 +26,8 @@ export interface House {
   bonus: HouseBonus;
   seatId: SeatId;
   isCustom: boolean;
+  /** Seigneur incarné par le joueur : nom et traits de caractère. */
+  lord: LordProfile;
 }
 
 export type Heraldry = Pick<House, "primaryColor" | "secondaryColor" | "sigil">;
@@ -40,6 +43,7 @@ export const PRESET_HOUSES: readonly House[] = [
     bonus: { kind: "production", resource: "steel", percent: 15 },
     seatId: "north",
     isCustom: false,
+    lord: { name: "Lord Corvin", traits: ["strategist", "ruthless"] },
   },
   {
     id: "port-aurore",
@@ -51,6 +55,7 @@ export const PRESET_HOUSES: readonly House[] = [
     bonus: { kind: "production", resource: "influence", percent: 20 },
     seatId: "crown",
     isCustom: false,
+    lord: { name: "Lord Aldric", traits: ["charismatic", "steward"] },
   },
   {
     id: "verdemarche",
@@ -62,6 +67,7 @@ export const PRESET_HOUSES: readonly House[] = [
     bonus: { kind: "unitCost", unit: "cavalry", percent: 20 },
     seatId: "south",
     isCustom: false,
+    lord: { name: "Dame Sylvaine", traits: ["steward", "strategist"] },
   },
   {
     id: "brisemer",
@@ -73,6 +79,7 @@ export const PRESET_HOUSES: readonly House[] = [
     bonus: { kind: "production", resource: "gold", percent: 15 },
     seatId: "east",
     isCustom: false,
+    lord: { name: "Lord Maël", traits: ["charismatic", "ruthless"] },
   },
   {
     id: "cendrefort",
@@ -84,6 +91,7 @@ export const PRESET_HOUSES: readonly House[] = [
     bonus: { kind: "winterResilience", percent: 50 },
     seatId: "west",
     isCustom: false,
+    lord: { name: "Lord Varek", traits: ["ruthless", "steward"] },
   },
 ];
 

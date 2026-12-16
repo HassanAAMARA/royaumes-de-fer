@@ -1,5 +1,5 @@
 import { Client, type Room } from "@colyseus/sdk";
-import type { Army, Castle, House, Lord, Treaty, WorldEvent, WorldSnapshot } from "@realms/shared";
+import type { Army, Castle, Hero, House, Lord, Treaty, WorldEvent, WorldSnapshot } from "@realms/shared";
 import type { ConnectionHandlers, GameConnection } from "./types";
 
 export const WORLD_SERVER_URL = process.env.NEXT_PUBLIC_WORLD_SERVER_URL ?? "ws://localhost:2567";
@@ -13,6 +13,7 @@ interface SyncedState {
   armies?: Record<string, Army>;
   treaties?: Record<string, Treaty>;
   castles?: Record<string, Castle>;
+  heroes?: Record<string, Hero>;
 }
 
 /** Les Maisons voyagent en JSON dans le schéma : on ne les reparse que lorsqu'elles changent. */
@@ -38,6 +39,7 @@ function toSnapshot(state: SyncedState): WorldSnapshot {
     armies: state.armies ?? {},
     treaties: state.treaties ?? {},
     castles: state.castles ?? {},
+    heroes: state.heroes ?? {},
   };
 }
 

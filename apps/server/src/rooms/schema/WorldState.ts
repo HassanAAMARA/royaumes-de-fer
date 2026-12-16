@@ -26,10 +26,36 @@ export const LordState = schema(
     exiled: t.boolean(),
     campX: t.number(),
     campZ: t.number(),
+    unrestUntilMs: t.number(),
+    fervorUntilMs: t.number(),
+    councilId: t.string(),
+    councilExpiresMs: t.number(),
+    nextCouncilMs: t.number(),
   },
   "LordState",
 );
 export type LordState = SchemaType<typeof LordState>;
+
+export const HeroState = schema(
+  {
+    id: t.string(),
+    ownerId: t.string(),
+    x: t.number(),
+    z: t.number(),
+    heading: t.number(),
+    moving: t.boolean(),
+    targetX: t.number(),
+    targetZ: t.number(),
+    hp: t.number(),
+    maxHp: t.number(),
+    fighting: t.boolean(),
+    alive: t.boolean(),
+    respawnAtMs: t.number(),
+    generation: t.number(),
+  },
+  "HeroState",
+);
+export type HeroState = SchemaType<typeof HeroState>;
 
 export const ArmyState = schema(
   {
@@ -85,6 +111,7 @@ export const WorldState = schema(
     armies: t.map(ArmyState),
     treaties: t.map(TreatyState),
     castles: t.map(CastleState),
+    heroes: t.map(HeroState),
   },
   "WorldState",
 );

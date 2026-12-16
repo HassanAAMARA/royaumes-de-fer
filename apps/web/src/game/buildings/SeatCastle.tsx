@@ -16,6 +16,8 @@ import { CASTLE } from "./castleKit";
 
 const HP_BAR_WIDTH = 16;
 const HP_BAR_HEIGHT = CASTLE.keep.height + 12;
+/** Les braseros brûlent dans la cour, devant le donjon. */
+const BRAZIER_OFFSET = 8;
 
 /** Château d'un siège, aux couleurs de la Maison qui le tient : il change de bannière à la conquête. */
 export function SeatCastle({ site, index }: { site: CastleSite; index: number }) {
@@ -23,12 +25,14 @@ export function SeatCastle({ site, index }: { site: CastleSite; index: number })
   const ownerId = useWorldStore((s) => s.snapshot?.castles[site.id]?.ownerId);
   const relation = useWorldStore((s) => relationTo(s, ownerId));
   const ground = terrain.heightAt(site.x, site.z);
+  // Le châtelet d'entrée (axe +Z local) fait face au centre de la carte.
+  const facing = Math.atan2(-site.x, -site.z);
 
   const gesture = useMemo(
     () =>
       createClickGesture((event, button) => {
         if (button === RIGHT_BUTTON) orderSelectedArmyToCastle(site.id, event.point.x, event.point.z);
-        if (button === LEFT_BUTTON) useWorldStore.getState().selectArmy(null);
+        if (button === LEFT_BUTTON) useWorldStore.getState().clearSelection();
       }),
     [site.id],
   );
@@ -40,8 +44,8 @@ export function SeatCastle({ site, index }: { site: CastleSite; index: number })
       onPointerUp={gesture.onPointerUp}
       onPointerOver={(e) => {
         e.stopPropagation();
-        const { selectedArmyId } = useWorldStore.getState();
-        document.body.style.cursor = selectedArmyId && relation === "enemy" ? "crosshair" : "";
+        const { selectedArmyId, heroSelected } = useWorldStore.getState();
+        document.body.style.cursor = (selectedArmyId || heroSelected) && relation === "enemy" ? "crosshair" : "";
       }}
       onPointerOut={() => {
         document.body.style.cursor = "";
@@ -49,12 +53,14 @@ export function SeatCastle({ site, index }: { site: CastleSite; index: number })
     >
       <Castle
         position={[site.x, ground, site.z]}
-        // Le châtelet d'entrée (axe +Z local) fait face au centre de la carte.
-        rotationY={Math.atan2(-site.x, -site.z)}
+        rotationY={facing}
         heraldry={house}
         bannerPhase={index * 1.7}
       />
-      <SiegeGlow seatId={site.id} position={[site.x, ground, site.z]} />
+      <SiegeGlow
+        seatId={site.id}
+        position={[site.x + Math.sin(facing) * BRAZIER_OFFSET, ground + 6, site.z + Math.cos(facing) * BRAZIER_OFFSET]}
+      />
       <CastleHealth seatId={site.id} color={RELATION_COLORS[relation]} position={[site.x, ground + HP_BAR_HEIGHT, site.z]} />
     </group>
   );
@@ -62,7 +68,15 @@ export function SeatCastle({ site, index }: { site: CastleSite; index: number })
 
 type Vec3 = [number, number, number];
 
-/** Lueur d'incendie qui vacille dans la cour pendant un siège. */
+const BRAZIER_COLOR = new THREE.Color("#ff9a3c");
+const FIRE_COLOR = new THREE.Color("#ff6a1f");
+const BRAZIER_INTENSITY = 160;
+
+/**
+ * Braseros de la cour, qui virent à l'incendie pendant un siège.
+ * Une seule lumière par château, jamais masquée : ajouter ou cacher une lumière
+ * recompile tous les shaders de la scène (gel de plusieurs secondes).
+ */
 function SiegeGlow({ seatId, position }: { seatId: SeatId; position: Vec3 }) {
   const light = useRef<THREE.PointLight>(null);
   useFrame(({ clock }) => {
@@ -70,13 +84,15 @@ function SiegeGlow({ seatId, position }: { seatId: SeatId; position: Vec3 }) {
     const l = light.current;
     if (!castle || !l) return;
     const damage = 1 - castle.hp / castle.maxHp;
-    const target = castle.besieged ? 260 + 260 * damage : damage > 0.35 ? 120 * damage : 0;
+    const fire = castle.besieged ? 260 + 260 * damage : damage > 0.35 ? 120 * damage : 0;
     const t = clock.elapsedTime;
     const flicker = 0.75 + 0.25 * Math.sin(t * 13) * Math.sin(t * 7.3 + 1);
-    l.intensity += (target * flicker - l.intensity) * 0.2;
-    l.visible = l.intensity > 1;
+    l.intensity += (BRAZIER_INTENSITY + fire * flicker - l.intensity) * 0.2;
+    const blaze = Math.min(1, fire / 260);
+    l.color.lerpColors(BRAZIER_COLOR, FIRE_COLOR, blaze);
+    l.distance = 45 + 15 * blaze;
   });
-  return <pointLight ref={light} color="#ff6a1f" intensity={0} distance={60} decay={2} position={[position[0], position[1] + 9, position[2]]} />;
+  return <pointLight ref={light} color="#ff9a3c" intensity={BRAZIER_INTENSITY} distance={45} decay={2} position={position} />;
 }
 
 const fillGeometry = new THREE.PlaneGeometry(HP_BAR_WIDTH, 1).translate(HP_BAR_WIDTH / 2, 0, 0);

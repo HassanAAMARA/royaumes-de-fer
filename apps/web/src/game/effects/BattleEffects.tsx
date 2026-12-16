@@ -186,6 +186,12 @@ const COLORS = {
 const rand = (min: number, max: number) => min + Math.random() * (max - min);
 const groundAt = (x: number, z: number) => Math.max(terrain.heightAt(x, z), 0);
 
+/** Régiment ou Seigneur (« hero:<id> ») frappé par un régiment. */
+function engagedUnit(snapshot: WorldSnapshot, engagedId: string): { x: number; z: number } | undefined {
+  if (engagedId.startsWith("hero:")) return snapshot.heroes[engagedId.slice(5)];
+  return snapshot.armies[engagedId];
+}
+
 function arcPoint(p: Projectile, t: number, out: THREE.Vector3) {
   out.lerpVectors(p.from, p.to, t);
   out.y += p.arc * 4 * t * (1 - t);
@@ -252,10 +258,11 @@ class EffectsEngine {
       out.set(x, groundAt(seat.x, seat.z) + rand(4, CASTLE.wallHeight + 4), z);
       return "castle";
     }
-    const target = snapshot.armies[army.engagedId];
+    const target = engagedUnit(snapshot, army.engagedId);
     if (!target) return null;
-    const x = target.x + rand(-3, 3);
-    const z = target.z + rand(-3, 3);
+    const spread = army.engagedId.startsWith("hero:") ? 1.2 : 3;
+    const x = target.x + rand(-spread, spread);
+    const z = target.z + rand(-spread, spread);
     out.set(x, groundAt(x, z) + 0.6, z);
     return "army";
   }
@@ -303,7 +310,7 @@ class EffectsEngine {
           }
         } else if (kind === "army") {
           // Mêlée : étincelles au point de contact.
-          const target = snapshot.armies[army.engagedId];
+          const target = engagedUnit(snapshot, army.engagedId);
           if (target) {
             const mx = (army.x + target.x) / 2;
             const mz = (army.z + target.z) / 2;

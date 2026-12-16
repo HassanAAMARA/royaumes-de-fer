@@ -1,6 +1,8 @@
 import { productionMultiplier } from "./castles";
+import { UNREST_PRODUCTION_MALUS } from "./council";
 import { OATHBREAKER_RECRUIT_SURCHARGE } from "./diplomacy";
 import type { House } from "./houses";
+import { hasTrait, STEWARD_PRODUCTION_BONUS } from "./lord";
 import { BASE_PRODUCTION_PER_TICK, RESOURCE_IDS, RESOURCES, type ResourceAmounts } from "./resources";
 import { WINTER_FOOD_MALUS, type Season } from "./seasons";
 import { UNITS, type UnitType } from "./units";
@@ -11,14 +13,28 @@ export function getWinterFoodMalus(house: House | null): number {
   return WINTER_FOOD_MALUS * (1 - resilience);
 }
 
+export interface ProductionOptions {
+  /** Tension née d'une décision du Conseil Restreint. */
+  unrest?: boolean;
+}
+
 /** Production par tick ; chaque château tenu au-delà du premier l'augmente, l'exil la réduit. */
-export function getProductionPerTick(house: House | null, season: Season, castleCount = 1): ResourceAmounts {
+export function getProductionPerTick(
+  house: House | null,
+  season: Season,
+  castleCount = 1,
+  { unrest = false }: ProductionOptions = {},
+): ResourceAmounts {
   const production = { ...BASE_PRODUCTION_PER_TICK };
-  const multiplier = productionMultiplier(castleCount);
+  const multiplier = productionMultiplier(castleCount) * (unrest ? 1 - UNREST_PRODUCTION_MALUS : 1);
   for (const id of RESOURCE_IDS) production[id] *= multiplier;
 
   if (house?.bonus.kind === "production") {
     production[house.bonus.resource] *= 1 + house.bonus.percent / 100;
+  }
+  if (hasTrait(house, "steward")) {
+    production.food *= 1 + STEWARD_PRODUCTION_BONUS;
+    production.gold *= 1 + STEWARD_PRODUCTION_BONUS;
   }
   if (season === "winter") {
     production.food *= 1 - getWinterFoodMalus(house);

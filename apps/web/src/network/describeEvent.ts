@@ -85,6 +85,15 @@ export function describeEvent(
       if (event.targetLordId === me) return { tone: "error", message: `La Maison ${name(event.attackerId)} a lancé une offensive contre vous !` };
       return null;
 
+    case "heroFallen": {
+      const delay = Math.round(event.respawnInMs / 1000);
+      if (event.lordId === me) {
+        return { tone: "error", message: `${event.fallenName} est tombé au combat ! Son Héritier, ${event.heirName}, reprendra l'épée dans ${delay} s.` };
+      }
+      if (event.killerId === me) return { tone: "success", message: `Vous avez abattu ${event.fallenName}, Seigneur de la Maison ${name(event.lordId)} !` };
+      return { tone: "info", message: `${event.fallenName}, Seigneur de la Maison ${name(event.lordId)}, est tombé au combat.` };
+    }
+
     case "crowned":
       return event.lordId === me
         ? { tone: "success", message: "Les cinq châteaux vous appartiennent : vous êtes couronné Souverain des Royaumes de Fer !" }

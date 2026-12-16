@@ -1,4 +1,14 @@
-import { SEATS, type Army, type Command, type Lord, type NoticeTone, type SeatId, type WorldEvent, type WorldSnapshot } from "@realms/shared";
+import {
+  SEATS,
+  type Army,
+  type Command,
+  type Hero,
+  type Lord,
+  type NoticeTone,
+  type SeatId,
+  type WorldEvent,
+  type WorldSnapshot,
+} from "@realms/shared";
 import { create } from "zustand";
 import { describeEvent } from "@/network/describeEvent";
 import { structuralShare } from "@/network/structuralShare";
@@ -30,6 +40,8 @@ export interface SuccessionAlert {
   detail: string;
 }
 
+export type CameraMode = "strategic" | "embodied";
+
 const MAX_TOASTS = 5;
 const TOAST_MS = 6_000;
 
@@ -40,6 +52,10 @@ interface WorldStoreState {
   playerId: string | null;
   snapshot: WorldSnapshot | null;
   selectedArmyId: string | null;
+  /** Le Seigneur du joueur est sélectionné (exclusif avec un régiment). */
+  heroSelected: boolean;
+  /** Vue Stratégique (orbitale) ou Vue Incarnée (3e personne derrière le Seigneur). */
+  cameraMode: CameraMode;
   toasts: Toast[];
   betrayal: BetrayalAlert | null;
   succession: SuccessionAlert | null;
@@ -52,6 +68,10 @@ interface WorldStoreState {
   receiveEvent(event: WorldEvent): void;
   send(command: Command): void;
   selectArmy(armyId: string | null): void;
+  selectHero(selected: boolean): void;
+  clearSelection(): void;
+  setCameraMode(mode: CameraMode): void;
+  toggleCameraMode(): void;
   pushToast(tone: Toast["tone"], message: string): void;
   dismissToast(id: number): void;
   clearBetrayal(): void;
@@ -68,6 +88,8 @@ export const useWorldStore = create<WorldStoreState>()((set, get) => ({
   playerId: null,
   snapshot: null,
   selectedArmyId: null,
+  heroSelected: false,
+  cameraMode: "strategic",
   toasts: [],
   betrayal: null,
   succession: null,
@@ -76,15 +98,18 @@ export const useWorldStore = create<WorldStoreState>()((set, get) => ({
   attach: (connection, offlineReason) =>
     set({ connection, status: connection.mode, playerId: connection.playerId, offlineReason }),
 
-  detach: () => set({ connection: null, status: "connecting", playerId: null, snapshot: null, selectedArmyId: null }),
+  detach: () =>
+    set({ connection: null, status: "connecting", playerId: null, snapshot: null, selectedArmyId: null, heroSelected: false, cameraMode: "strategic" }),
 
   receiveSnapshot: (incoming) =>
     set((state) => {
       const snapshot = structuralShare(state.snapshot, incoming);
       const selected = state.selectedArmyId;
+      const heroAlive = !!state.playerId && !!snapshot?.heroes[state.playerId]?.alive;
       return {
         snapshot,
         selectedArmyId: selected && snapshot?.armies[selected] ? selected : null,
+        heroSelected: state.heroSelected && heroAlive,
       };
     }),
 
@@ -111,6 +136,11 @@ export const useWorldStore = create<WorldStoreState>()((set, get) => ({
       set({ succession: { id: nextId++, kind: "fallen", houseName, detail: killer }, selectedArmyId: null });
       get().focusCamera(event.campX, event.campZ);
     }
+    if (event.type === "heroFallen" && event.lordId === playerId) {
+      const hero = snapshot.heroes[playerId];
+      set({ cameraMode: "strategic", heroSelected: false });
+      if (hero) get().focusCamera(hero.x, hero.z);
+    }
     if (event.type === "heirRestored" && event.lordId === playerId) {
       set({ succession: { id: nextId++, kind: "restored", houseName, detail: SEATS[event.castleId].name } });
     }
@@ -121,7 +151,24 @@ export const useWorldStore = create<WorldStoreState>()((set, get) => ({
 
   send: (command) => get().connection?.send(command),
 
-  selectArmy: (selectedArmyId) => set({ selectedArmyId }),
+  selectArmy: (selectedArmyId) => set((state) => ({ selectedArmyId, heroSelected: selectedArmyId ? false : state.heroSelected })),
+
+  selectHero: (heroSelected) => set((state) => ({ heroSelected, selectedArmyId: heroSelected ? null : state.selectedArmyId })),
+
+  clearSelection: () => set((state) => ({ selectedArmyId: null, heroSelected: state.cameraMode === "embodied" })),
+
+  setCameraMode: (cameraMode) => set({ cameraMode }),
+
+  toggleCameraMode: () => {
+    const { cameraMode, snapshot, playerId } = get();
+    if (cameraMode === "embodied") return set({ cameraMode: "strategic" });
+    const hero = playerId ? snapshot?.heroes[playerId] : undefined;
+    if (!hero?.alive) {
+      get().pushToast("error", "Votre Seigneur est tombé : attendez que son Héritier reprenne l'épée.");
+      return;
+    }
+    set({ cameraMode: "embodied", heroSelected: true, selectedArmyId: null });
+  },
 
   pushToast: (tone, message) => {
     const id = nextId++;
@@ -145,6 +192,8 @@ type S = WorldStoreState;
 export const selectMe = (s: S): Lord | null => (s.playerId && s.snapshot?.lords[s.playerId]) || null;
 
 export const selectGameTime = (s: S) => s.snapshot?.gameTimeMs ?? 0;
+
+export const selectMyHero = (s: S): Hero | null => (s.playerId && s.snapshot?.heroes[s.playerId]) || null;
 
 /** Maison qui tient actuellement ce château (pas forcément celle dont c'est le siège ancestral). */
 export function castleOwner(snapshot: WorldSnapshot | null, seatId: SeatId): Lord | null {

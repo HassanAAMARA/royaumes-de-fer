@@ -8,6 +8,7 @@ import {
   OATHBREAKER_MS,
   PACT_INFLUENCE_COST,
   PACT_PROPOSAL_TTL_MS,
+  pactInfluenceCost,
   SEAT_IDS,
   SEATS,
   type Lord,
@@ -38,7 +39,8 @@ function LordRow({ me, lord, treaty, armyCount, castleIds, gameTimeMs }: LordRow
   const [confirming, setConfirming] = useState(false);
   const oathbreaker = lord.oathbreakerUntilMs > gameTimeMs;
   const iAmOathbreaker = me.oathbreakerUntilMs > gameTimeMs;
-  const canAfford = me.resources.influence >= PACT_INFLUENCE_COST;
+  const pactCost = pactInfluenceCost(me.house);
+  const canAfford = me.resources.influence >= pactCost;
   const allied = treaty?.status === "active";
 
   return (
@@ -93,7 +95,10 @@ function LordRow({ me, lord, treaty, armyCount, castleIds, gameTimeMs }: LordRow
             }
             className="rounded-sm border border-amber-600/70 bg-amber-900/40 px-2 py-0.5 text-[11px] text-amber-100 transition hover:bg-amber-700/60 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            Proposer un Pacte de Sang <span className="text-amber-300/80">({PACT_INFLUENCE_COST} Influence)</span>
+            Proposer un Pacte de Sang{" "}
+            <span className="text-amber-300/80" title={pactCost < PACT_INFLUENCE_COST ? "Charismatique : -30 % d'Influence" : undefined}>
+              ({pactCost} Influence{pactCost < PACT_INFLUENCE_COST ? " ★" : ""})
+            </span>
           </button>
         )}
 

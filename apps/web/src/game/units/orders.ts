@@ -8,8 +8,21 @@ function selected() {
   return army && army.ownerId === store.playerId ? { store, army } : null;
 }
 
-/** Ordonne au régiment sélectionné de marcher vers (x, z). Le serveur recalcule et valide le trajet. */
+/** Le Seigneur sélectionné marche vers (x, z) en contournant l'eau. */
+export function orderHeroTo(x: number, z: number) {
+  const store = useWorldStore.getState();
+  const [tx, tz] = clampToMap(x, z);
+  const frozen = riversFrozen(store.snapshot?.gameTimeMs ?? 0);
+  if (!getNavGrid().isPassable(tx, tz, frozen)) {
+    store.pushToast("error", terrain.isRiver(tx, tz) ? "La rivière n'est franchissable qu'une fois gelée, en plein hiver." : "Votre Seigneur ne sait pas marcher sur l'eau.");
+    return;
+  }
+  store.send({ type: "heroMove", x: tx, z: tz });
+}
+
+/** Ordonne au régiment (ou au Seigneur) sélectionné de marcher vers (x, z). Le serveur recalcule et valide le trajet. */
 export function orderSelectedArmyTo(x: number, z: number) {
+  if (useWorldStore.getState().heroSelected) return orderHeroTo(x, z);
   const current = selected();
   if (!current) return;
   const { store, army } = current;
@@ -28,6 +41,10 @@ export function orderSelectedArmyTo(x: number, z: number) {
 
 /** Clic droit sur un château : siège s'il est ennemi, sinon marche jusqu'à ses portes. */
 export function orderSelectedArmyToCastle(castleId: SeatId, x: number, z: number) {
+  if (useWorldStore.getState().heroSelected) {
+    orderHeroTo(x, z);
+    return true;
+  }
   const current = selected();
   if (!current) return false;
   const { store, army } = current;
@@ -43,6 +60,12 @@ export function orderSelectedArmyToCastle(castleId: SeatId, x: number, z: number
 
 /** Clic droit sur un régiment ennemi : poursuite jusqu'au contact. */
 export function orderSelectedArmyToChase(targetArmyId: string) {
+  const store = useWorldStore.getState();
+  if (store.heroSelected) {
+    const target = store.snapshot?.armies[targetArmyId];
+    if (target) orderHeroTo(target.x, target.z);
+    return;
+  }
   const current = selected();
   if (!current || current.army.id === targetArmyId) return;
   const target = current.store.snapshot?.armies[targetArmyId];
