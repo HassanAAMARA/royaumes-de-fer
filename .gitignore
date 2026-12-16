@@ -8,3 +8,5 @@ coverage/
 .env*.local
 .DS_Store
 npm-debug.log*
+# Sources Mixamo (FBX) : lourdes et non redistribuables ; seuls les .glb construits sont versionnés.
+art/source/

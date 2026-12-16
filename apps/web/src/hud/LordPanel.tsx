@@ -1,7 +1,6 @@
 "use client";
 
 import { heroDisplayName, LORD_AURA_ATTACK_BONUS, LORD_AURA_RADIUS, LORD_TRAITS, type Lord } from "@realms/shared";
-import { useEffect } from "react";
 import { HouseShield } from "@/heraldry/HouseShield";
 import { selectMyHero, useWorldStore } from "@/stores/worldStore";
 import { formatDuration } from "./format";
@@ -15,15 +14,6 @@ export function LordPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
   const toggleCameraMode = useWorldStore((s) => s.toggleCameraMode);
   const selectHero = useWorldStore((s) => s.selectHero);
   const focusCamera = useWorldStore((s) => s.focusCamera);
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.repeat) return;
-      if (event.code === "KeyV") toggleCameraMode();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [toggleCameraMode]);
 
   if (!hero) return null;
   const name = heroDisplayName(me.house.lord.name, hero.generation);

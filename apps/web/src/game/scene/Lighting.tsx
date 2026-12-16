@@ -7,10 +7,10 @@ import { WORLD_SIZE } from "../config/world";
 import { seasonUniforms } from "../effects/seasonUniforms";
 import { heroControl } from "../lord/heroControl";
 import { lerp } from "../utils/math";
+import { SUN_OFFSET } from "./sun";
 
 const SHADOW_EXTENT = WORLD_SIZE * 0.55;
 const CLOSE_SHADOW_EXTENT = 45;
-const SUN_OFFSET: [number, number, number] = [-160, 140, 90];
 const EMBODIED_SKY_BOOST = 1.6;
 
 const SUN = { summer: new THREE.Color("#ffd6a8"), winter: new THREE.Color("#b9cdf2") };
@@ -45,7 +45,8 @@ export function Lighting() {
     if (sky.current) {
       sky.current.color.lerpColors(SKY.summer, SKY.winter, winter);
       // Au sol, les faces à contre-jour dominent l'image : le ciel les débouche davantage.
-      const goal = lerp(1, 0.9, winter) * (heroControl.ready ? EMBODIED_SKY_BOOST : 1);
+      // La carte d'environnement du ciel fournit déjà une part de l'ambiance (voir <Sky />).
+      const goal = lerp(0.55, 0.6, winter) * (heroControl.ready ? EMBODIED_SKY_BOOST : 1);
       sky.current.intensity += (goal - sky.current.intensity) * Math.min(1, delta * 3);
     }
   });

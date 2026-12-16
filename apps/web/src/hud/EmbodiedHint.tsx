@@ -18,9 +18,18 @@ export function EmbodiedHint() {
           <span className="ml-1">ou flèches : marcher</span>
         </span>
         <span>Glisser : orienter la caméra</span>
+        <span className="flex items-center gap-1">
+          <Key>Tab</Key> cibler
+        </span>
+        <span className="flex items-center gap-1">
+          <Key>F</Key> charger
+        </span>
         <span>Molette : recul</span>
         <span className="flex items-center gap-1">
           <Key>V</Key> Vue Stratégique
+        </span>
+        <span className="flex items-center gap-1">
+          <Key>H</Key> masquer l&apos;interface
         </span>
       </div>
     </div>

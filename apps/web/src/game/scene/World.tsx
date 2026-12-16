@@ -10,6 +10,7 @@ import { ThirdPersonCamera } from "../camera/ThirdPersonCamera";
 import { CASTLE_SITES, getCastleSite } from "../config/world";
 import { DevBridge } from "../debug/DevBridge";
 import { PactLinks } from "../diplomacy/PactLinks";
+import { LockOnMarker } from "../lord/LockOnMarker";
 import { BattleEffects } from "../effects/BattleEffects";
 import { SeasonCycle } from "../effects/SeasonCycle";
 import { Snowfall } from "../effects/Snowfall";
@@ -23,6 +24,7 @@ import { Terrain } from "../world/Terrain";
 import { Water } from "../world/Water";
 import { Atmosphere } from "./Atmosphere";
 import { Lighting } from "./Lighting";
+import { Sky } from "./Sky";
 
 export function World({ seatId }: { seatId: SeatId }) {
   const seat = getCastleSite(seatId);
@@ -44,6 +46,7 @@ export function World({ seatId }: { seatId: SeatId }) {
   return (
     <>
       <Atmosphere />
+      <Sky />
       <SeasonCycle />
       <Lighting />
       <Terrain onPointerDown={terrainOrders.onPointerDown} onPointerUp={terrainOrders.onPointerUp} />
@@ -61,7 +64,14 @@ export function World({ seatId }: { seatId: SeatId }) {
       <BattleEffects />
       <PactLinks />
 
-      {embodied ? <ThirdPersonCamera /> : <StrategicCameraControls target={[focusX, terrain.heightAt(focusX, focusZ), focusZ]} />}
+      {embodied ? (
+        <>
+          <ThirdPersonCamera />
+          <LockOnMarker />
+        </>
+      ) : (
+        <StrategicCameraControls target={[focusX, terrain.heightAt(focusX, focusZ), focusZ]} />
+      )}
       {process.env.NODE_ENV !== "production" && <DevBridge />}
     </>
   );

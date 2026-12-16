@@ -17,6 +17,7 @@ import {
 } from "@realms/shared";
 import { useState } from "react";
 import { HouseShield } from "@/heraldry/HouseShield";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { useWorldStore } from "@/stores/worldStore";
 import { formatDuration } from "./format";
 import { ForgedPanel } from "./ui/ForgedPanel";
@@ -174,7 +175,8 @@ function LordRow({ me, lord, treaty, armyCount, castleIds, gameTimeMs }: LordRow
 }
 
 export function DiplomacyPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) {
-  const [open, setOpen] = useState(true);
+  const open = useSettingsStore((s) => s.diplomacyOpen);
+  const toggle = useSettingsStore((s) => s.toggleDiplomacy);
   const lords = useWorldStore((s) => s.snapshot?.lords);
   const treaties = useWorldStore((s) => s.snapshot?.treaties);
   const castles = useWorldStore((s) => s.snapshot?.castles);
@@ -196,7 +198,7 @@ export function DiplomacyPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: numbe
   return (
     <div className="pointer-events-none absolute right-4 top-40 z-50 w-80">
       <ForgedPanel className="pointer-events-auto px-3 py-2.5">
-        <button type="button" onClick={() => setOpen((v) => !v)} className="flex w-full items-center justify-between">
+        <button type="button" onClick={toggle} className="flex w-full items-center justify-between">
           <span className="font-display text-xs tracking-[0.3em] text-amber-100">DIPLOMATIE</span>
           <span className="flex items-center gap-2 text-[10px] text-stone-400">
             {pendingForMe > 0 && <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-black">{pendingForMe}</span>}

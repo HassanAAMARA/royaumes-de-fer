@@ -9,6 +9,8 @@ export function createOfflineConnection(house: House, handlers: ConnectionHandle
   const sim = new WorldSim({ allowTimeScale: true });
   // Même validation que le serveur : une Maison sauvegardée avant l'étape 5 reçoit un Seigneur par défaut.
   sim.addPlayer(LOCAL_PLAYER_ID, sanitizeHouse(house) ?? house);
+  // Outil de test (développement) : mise en scène directe de la simulation locale.
+  if (process.env.NODE_ENV !== "production") Object.assign(window, { __realmsSim: sim });
 
   const flush = () => {
     handlers.onSnapshot(sim.snapshot());

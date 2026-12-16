@@ -7,6 +7,7 @@ import * as THREE from "three";
 import { useShallow } from "zustand/react/shallow";
 import { getSharedBannerTexture } from "@/heraldry/bannerTexture";
 import { useWorldStore } from "@/stores/worldStore";
+import { getRadialGlowTexture } from "../textures/procedural";
 import { terrain } from "../world/heightmap";
 
 /** Campements mobiles des Héritiers en exil. */
@@ -91,24 +92,6 @@ function CampBanner({ house, position }: { house: House; position: [number, numb
   );
 }
 
-let glowTexture: THREE.CanvasTexture | null = null;
-
-function getGlowTexture() {
-  if (glowTexture) return glowTexture;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = 128;
-  const ctx = canvas.getContext("2d")!;
-  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-  gradient.addColorStop(0, "rgba(255,255,255,1)");
-  gradient.addColorStop(0.35, "rgba(255,255,255,0.45)");
-  gradient.addColorStop(1, "rgba(255,255,255,0)");
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 128, 128);
-  glowTexture = new THREE.CanvasTexture(canvas);
-  glowTexture.colorSpace = THREE.SRGBColorSpace;
-  return glowTexture;
-}
-
 /**
  * Feu de camp : bûches, cercle de pierres, flammes et halo vacillants.
  * Le halo est un disque additif et non une lumière : un campement qui apparaît
@@ -157,7 +140,7 @@ function Campfire({ position }: { position: [number, number, number] }) {
       </group>
       <mesh ref={glow} rotation-x={-Math.PI / 2} position-y={0.09} renderOrder={2}>
         <circleGeometry args={[6, 32]} />
-        <meshBasicMaterial map={getGlowTexture()} color="#ff9440" transparent opacity={0.42} blending={THREE.AdditiveBlending} depthWrite={false} toneMapped={false} />
+        <meshBasicMaterial map={getRadialGlowTexture()} color="#ff9440" transparent opacity={0.42} blending={THREE.AdditiveBlending} depthWrite={false} toneMapped={false} />
       </mesh>
     </group>
   );

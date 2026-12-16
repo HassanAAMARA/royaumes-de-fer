@@ -30,6 +30,8 @@ export function Water() {
         color={OPEN_WATER}
         roughness={0.18}
         metalness={0.35}
+        // Le ciel du crépuscule s'y reflète sans la blanchir.
+        envMapIntensity={0.35}
         transparent
         opacity={0.88}
       />

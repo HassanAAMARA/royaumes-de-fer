@@ -7,6 +7,7 @@ import {
   lordAuraCovers,
   MAX_ARMIES_PER_LORD,
   RESOURCE_IDS,
+  RESOURCES,
   SEATS,
   TICKS_PER_MINUTE,
   UNIT_TYPES,
@@ -15,7 +16,7 @@ import {
   type SeatId,
   type UnitType,
 } from "@realms/shared";
-import { useEffect } from "react";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { armiesOf, useWorldStore } from "@/stores/worldStore";
 import { formatRate } from "./format";
 import { ResourceIcon } from "./icons";
@@ -74,7 +75,6 @@ function RecruitCard({ unit, me, oathbreaker, armyCapReached, hotkey }: RecruitC
 }
 
 const STATUS_LABEL = { besieging: "À l'assaut", fighting: "Au combat", moving: "En marche", idle: "Au repos" };
-
 function SelectedArmyPanel({ me }: { me: Lord }) {
   const army = useWorldStore((s) => (s.selectedArmyId ? s.snapshot?.armies[s.selectedArmyId] : undefined));
   const chased = useWorldStore((s) => {
@@ -143,49 +143,90 @@ function SelectedArmyPanel({ me }: { me: Lord }) {
   );
 }
 
-export function ActionBar({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) {
+/** Barre repliée : un bouton par unité (touches 1 à 3), le coût détaillé en infobulle. */
+function CompactRecruitButton({ unit, me, oathbreaker, armyCapReached, hotkey }: RecruitCardProps) {
   const send = useWorldStore((s) => s.send);
-  const clearSelection = useWorldStore((s) => s.clearSelection);
+  const def = UNITS[unit];
+  const cost = getUnitCost(unit, me.house, { oathbreaker });
+  const affordable = RESOURCE_IDS.every((id) => me.resources[id] >= (cost[id] ?? 0));
+  const costLabel = RESOURCE_IDS.filter((id) => cost[id] !== undefined)
+    .map((id) => `${cost[id]} ${RESOURCES[id].label}`)
+    .join(" · ");
+
+  return (
+    <button
+      type="button"
+      onClick={() => send({ type: "recruit", unit })}
+      disabled={!affordable || armyCapReached}
+      title={`${def.label} (${def.size} soldats) : ${costLabel}`}
+      className="relative rounded-[3px] border border-[#6b5434] bg-black/30 p-1 transition hover:border-amber-400 disabled:cursor-not-allowed disabled:opacity-45"
+    >
+      <UnitIcon unit={unit} className="h-7 w-7" />
+      <span className="absolute -right-1 -top-1 rounded-sm border border-stone-600 bg-black/80 px-0.5 text-[9px] leading-tight text-stone-300">{hotkey}</span>
+    </button>
+  );
+}
+
+export function ActionBar({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) {
   const armyCount = useWorldStore((s) => armiesOf(s.snapshot, s.playerId).length);
   const upkeepPerTick = useWorldStore((s) => getUpkeepPerTick(armiesOf(s.snapshot, s.playerId)));
+  const open = useSettingsStore((s) => s.recruitOpen);
+  const toggle = useSettingsStore((s) => s.toggleRecruit);
   const oathbreaker = me.oathbreakerUntilMs > gameTimeMs;
   const armyCapReached = armyCount >= MAX_ARMIES_PER_LORD;
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.repeat) return;
-      if (event.key === "Escape") clearSelection();
-      const unit = UNIT_TYPES[Number(event.key) - 1];
-      if (unit) send({ type: "recruit", unit });
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [send, clearSelection]);
+  const cards = UNIT_TYPES.map((unit, i) => ({ unit, me, oathbreaker, armyCapReached, hotkey: i + 1 }));
+  const host = (
+    <span>
+      Ost : <span className={`tabular-nums ${armyCapReached ? "text-red-400" : "text-amber-100"}`}>{armyCount}</span> / {MAX_ARMIES_PER_LORD}
+    </span>
+  );
 
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-3 z-50 flex flex-col items-center gap-2">
       <SelectedArmyPanel me={me} />
-      <ForgedPanel className="pointer-events-auto flex items-stretch gap-2 px-3 py-2.5">
-        <div className="flex flex-col justify-center pr-2 leading-tight">
-          <span className="font-display text-[10px] tracking-[0.25em] text-stone-400">LEVER</span>
-          <span className="font-display text-[10px] tracking-[0.25em] text-stone-400">UN RÉGIMENT</span>
-        </div>
-        {UNIT_TYPES.map((unit, i) => (
-          <RecruitCard key={unit} unit={unit} me={me} oathbreaker={oathbreaker} armyCapReached={armyCapReached} hotkey={i + 1} />
-        ))}
-        <div className="flex flex-col justify-center border-l border-[#4a3b26] pl-3 text-[11px] leading-relaxed text-stone-300">
-          <span>
-            Ost : <span className={`tabular-nums ${armyCapReached ? "text-red-400" : "text-amber-100"}`}>{armyCount}</span> / {MAX_ARMIES_PER_LORD}
-          </span>
-          <span>
-            Entretien : <span className="tabular-nums text-amber-200">−{formatRate(upkeepPerTick * TICKS_PER_MINUTE)}</span> Vivres/min
-          </span>
-        </div>
-      </ForgedPanel>
-      <div className="text-[10px] tracking-wide text-stone-300/70 [text-shadow:0_1px_2px_#000]">
-        Clic gauche : sélectionner un régiment ou votre Seigneur · Clic droit : marcher, poursuivre ou assiéger · Glisser : pivoter (gauche) ou
-        déplacer la vue (droit) · Molette : zoom · V : Vue Incarnée
-      </div>
+      {open ? (
+        <>
+          <ForgedPanel className="pointer-events-auto flex items-stretch gap-2 px-3 py-2.5">
+            <button
+              type="button"
+              onClick={toggle}
+              title="Replier la barre de recrutement"
+              className="flex flex-col justify-center rounded-sm pr-2 text-left leading-tight hover:bg-white/5"
+            >
+              <span className="font-display text-[10px] tracking-[0.25em] text-stone-400">LEVER</span>
+              <span className="font-display text-[10px] tracking-[0.25em] text-stone-400">UN RÉGIMENT ▾</span>
+            </button>
+            {cards.map((card) => (
+              <RecruitCard key={card.unit} {...card} />
+            ))}
+            <div className="flex flex-col justify-center border-l border-[#4a3b26] pl-3 text-[11px] leading-relaxed text-stone-300">
+              {host}
+              <span>
+                Entretien : <span className="tabular-nums text-amber-200">−{formatRate(upkeepPerTick * TICKS_PER_MINUTE)}</span> Vivres/min
+              </span>
+            </div>
+          </ForgedPanel>
+          <div className="text-[10px] tracking-wide text-stone-300/70 [text-shadow:0_1px_2px_#000]">
+            Clic gauche : sélectionner · Clic droit : marcher, poursuivre ou assiéger · Glisser : pivoter ou déplacer la vue · Molette : zoom · V :
+            Vue Incarnée · H : masquer l&apos;interface
+          </div>
+        </>
+      ) : (
+        <ForgedPanel className="pointer-events-auto flex items-center gap-2 px-2.5 py-1.5">
+          <button
+            type="button"
+            onClick={toggle}
+            title="Déplier la barre de recrutement"
+            className="rounded-sm px-1 font-display text-[10px] tracking-[0.2em] text-stone-400 hover:bg-white/5 hover:text-stone-200"
+          >
+            RECRUTER ▸
+          </button>
+          {cards.map((card) => (
+            <CompactRecruitButton key={card.unit} {...card} />
+          ))}
+          <span className="pl-1 text-[11px] text-stone-300">{host}</span>
+        </ForgedPanel>
+      )}
     </div>
   );
 }

@@ -71,6 +71,23 @@ export function createGroundDetailTexture(seed = 7, size = 256) {
   return toRepeatingTexture(canvas);
 }
 
+let radialGlow: THREE.CanvasTexture | null = null;
+
+/** Dégradé radial blanc → transparent, partagé par les halos au sol (feux de camp, Seigneur). */
+export function getRadialGlowTexture() {
+  if (radialGlow) return radialGlow;
+  const { canvas, ctx } = createCanvas(128);
+  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gradient.addColorStop(0, "rgba(255,255,255,1)");
+  gradient.addColorStop(0.35, "rgba(255,255,255,0.45)");
+  gradient.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 128, 128);
+  radialGlow = new THREE.CanvasTexture(canvas);
+  radialGlow.colorSpace = THREE.SRGBColorSpace;
+  return radialGlow;
+}
+
 /** Appareil de pierres de taille irrégulières, joints sombres. */
 export function createStoneTexture(seed = 21, size = 512) {
   const rng = mulberry32(seed);

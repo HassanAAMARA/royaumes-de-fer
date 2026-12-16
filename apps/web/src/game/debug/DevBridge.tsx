@@ -20,6 +20,7 @@ declare global {
       focus(x: number, z: number, distance: number, azimuthDeg?: number, elevationDeg?: number, lift?: number): void;
       /** Vue Incarnée : position prédite et orientation de la caméra d'épaule. */
       heroControl: typeof heroControl;
+      heightAt(x: number, z: number): number;
     };
   }
 }
@@ -38,6 +39,7 @@ export function DevBridge() {
       scene,
       gl,
       heroControl,
+      heightAt: (x, z) => terrain.heightAt(x, z),
       project(x, z, lift = 0) {
         const v = new THREE.Vector3(x, terrain.heightAt(x, z) + lift, z).project(camera);
         return { x: ((v.x + 1) / 2) * size.width, y: ((1 - v.y) / 2) * size.height };

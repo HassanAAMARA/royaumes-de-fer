@@ -19,6 +19,7 @@ import { createNeutralMaterial, gaitUniformsOf, getHouseMaterial, getUnitKit } f
 const POSITION_SMOOTHING = 10;
 const HEADING_SMOOTHING = 6;
 const BAR_WIDTH = 5;
+const BAR_HIDE_DISTANCE = 22;
 const POLE_HEIGHT = 5.5;
 
 const dummy = new THREE.Object3D();
@@ -79,7 +80,7 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
     [armyId, relation],
   );
 
-  useFrame(({ clock }, delta) => {
+  useFrame(({ clock, camera }, delta) => {
     const army = useWorldStore.getState().snapshot?.armies[armyId];
     const g = root.current;
     const b = body.current;
@@ -148,6 +149,7 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
     if (flag.current) flag.current.rotation.y = Math.sin(t * 2 + phase) * 0.25;
 
     if (bar.current) {
+      if (bar.current.parent) bar.current.parent.visible = camera.position.distanceToSquared(g.position) > BAR_HIDE_DISTANCE ** 2;
       bar.current.scale.x = Math.max(0.001, army.count / size);
       const flash = army.fighting ? 0.5 + 0.5 * Math.sin(t * 16) : 0;
       bar.current.material.color.set(RELATION_COLORS[relation]).lerp(white, flash * 0.6);

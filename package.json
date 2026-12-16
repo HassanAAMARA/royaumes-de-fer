@@ -13,9 +13,17 @@
     "build": "npm run build -w server && npm run build -w web",
     "start": "concurrently -n web,server -c yellow,cyan \"npm run start -w web\" \"npm run start -w server\"",
     "typecheck": "tsc --noEmit -p packages/shared && npm run typecheck -w server && tsc --noEmit -p apps/web",
-    "lint": "npm run lint -w web"
+    "lint": "npm run lint -w web",
+    "models": "node scripts/build-models.mjs",
+    "trees": "node scripts/build-trees.mjs"
   },
   "devDependencies": {
-    "concurrently": "^10.1.0"
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
+    "concurrently": "^10.1.0",
+    "fbx2gltf": "^0.9.7-p1",
+    "meshoptimizer": "^1.3.0",
+    "sharp": "^0.35.6"
   }
 }
