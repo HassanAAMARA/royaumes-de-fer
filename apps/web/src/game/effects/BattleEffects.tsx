@@ -46,7 +46,7 @@ void main() {
 }
 `;
 
-interface SpawnOptions {
+export interface SpawnOptions {
   vx?: number;
   vy?: number;
   vz?: number;
@@ -60,7 +60,7 @@ interface SpawnOptions {
   drag?: number;
 }
 
-class ParticlePool {
+export class ParticlePool {
   readonly points: THREE.Points;
   private readonly position: Float32Array;
   private readonly color: Float32Array;

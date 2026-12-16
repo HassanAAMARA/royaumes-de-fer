@@ -16,6 +16,12 @@ export const heroControl = {
   pitch: 0.28,
   distance: 8.5,
   keys: new Set<string>(),
+  /** Ruée prédite (esquive, charge éclair, bond) : prioritaire sur le clavier jusqu'à `until` (performance.now). */
+  dash: null as { dx: number; dz: number; speed: number; until: number; face: boolean } | null,
+  /** Garde levée (clic droit ou C) : le Seigneur avance au ralenti. */
+  guarding: false,
+  /** Frappe en cours jusqu'à cette date : le Seigneur ralentit et garde la direction du coup. */
+  strikeUntil: 0,
   /** Dernière position connue en quittant la Vue Incarnée : la Vue Stratégique s'y recentre. */
   returnTo: null as { x: number; z: number; yaw: number } | null,
 };

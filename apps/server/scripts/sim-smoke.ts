@@ -18,6 +18,7 @@ import {
   RIVERS,
   riversFrozen,
   sanitizeHouse,
+  SEAT_IDS,
   SEATS,
   seatFacing,
   WorldSim,
@@ -319,7 +320,46 @@ const rich = (sim: WorldSim, lordId: string) => {
     !!hero && hero.alive && nav.isPassable(hero.x, hero.z, false) && Math.hypot(hero.x - SEATS.north.x, hero.z - SEATS.north.z) < 40,
     hero ? `${hero.x.toFixed(0)},${hero.z.toFixed(0)}` : "absent",
   );
-  check("les seigneurs IA n'ont pas d'avatar", Object.keys(sim.state.heroes).join() === "p1");
+  const aiHeroes = SEAT_IDS.filter((id) => id !== "north").map((id) => sim.state.heroes[aiLordId(id)]);
+  const duel = new WorldSim({ allowTimeScale: true });
+  duel.addPlayer("p1", houseFor("north"));
+  const challenger = duel.state.heroes.p1;
+  const warrok = duel.state.heroes[aiLordId("east")];
+  const [fx, fz] = seatFacing("east");
+  const gateX = warrok.x;
+  const gateZ = warrok.z;
+  const spot = getNavGrid().nearestPassable(warrok.x + fx * 40, warrok.z + fz * 40, false);
+  check("terrain d'affrontement praticable", !!spot);
+  if (spot) {
+    challenger.x = spot[0];
+    challenger.z = spot[1];
+    challenger.targetX = spot[0];
+    challenger.targetZ = spot[1];
+    const before = warrok.hp;
+    const duelEvents = run(duel, 12_000);
+    check(
+      "Warrok sort et les deux Seigneurs se frappent",
+      warrok.hp < before && challenger.hp < challenger.maxHp && warrok.fighting && challenger.engagedId === `hero:${warrok.id}`,
+      `${before - warrok.hp} PV`,
+    );
+    check(
+      "Warrok frappe par coups télégraphiés (fauche, écrasement)",
+      duelEvents.some((e) => e.type === "heroStrike" && e.heroId === warrok.id && (e.strike === "brute" || e.strike === "smash")),
+    );
+    challenger.x = SEATS.north.x;
+    challenger.z = SEATS.north.z;
+    challenger.moving = false;
+    run(duel, 25_000);
+    check("Warrok regagne sa porte quand le Seigneur s'éloigne", Math.hypot(warrok.x - gateX, warrok.z - gateZ) < 12, `${Math.hypot(warrok.x - gateX, warrok.z - gateZ).toFixed(0)} m`);
+  }
+
+  check(
+    "chaque seigneur IA attend devant son château",
+    aiHeroes.every((hero, index) => {
+      const seat = SEATS[SEAT_IDS.filter((id) => id !== "north")[index]];
+      return !!hero?.alive && Math.hypot(hero.x - seat.x, hero.z - seat.z) < 40;
+    }) && !sim.state.heroes[aiLordId("north")],
+  );
 
   sim.drainEvents();
   sim.handleCommand("p1", { type: "heroMove", x: 0, z: 400 });
@@ -701,6 +741,212 @@ const rich = (sim: WorldSim, lordId: string) => {
       "l'ennemi écarté, chaque régiment regagne son poste",
       guards.every((a, i) => Math.hypot(a.x - homes[i][0], a.z - homes[i][1]) < 3 && !a.moving && !a.chaseTargetId),
       guards.map((a, i) => Math.hypot(a.x - homes[i][0], a.z - homes[i][1]).toFixed(1)).join(","),
+    );
+  }
+}
+
+/* ---------------- 11. Combat d'action du Seigneur ---------------- */
+{
+  const nav = getNavGrid();
+  const stepFor = (sim: WorldSim, ms: number) => {
+    const events: WorldEvent[] = [];
+    for (let t = 0; t < ms; t += 50) {
+      sim.step(50);
+      events.push(...sim.drainEvents());
+    }
+    return events;
+  };
+  const openLand = (): Point => {
+    for (let x = -160; x <= 160; x += 10) {
+      for (let z = -160; z <= 160; z += 10) {
+        if (Object.values(SEATS).some((s) => Math.hypot(s.x - x, s.z - z) < 100)) continue;
+        let free = true;
+        for (let k = 0; k < 16 && free; k++) free = nav.isPassable(x + Math.cos(k * 0.39) * 32, z + Math.sin(k * 0.39) * 32, false);
+        if (free && nav.isPassable(x, z, false)) return [x, z];
+      }
+    }
+    throw new Error("aucune clairière");
+  };
+  /** Le Seigneur seul dans une clairière, face au nord (+Z). Avec `rival`, un second joueur lui fait face à 3 pas. */
+  const arena = (rival = false) => {
+    const sim = new WorldSim({ allowTimeScale: true });
+    sim.addPlayer("p1", houseFor("north"));
+    if (rival) sim.addPlayer("p2", houseFor("east"));
+    const spot = openLand();
+    sim.debugPlaceHero("p1", ...spot);
+    const hero = sim.state.heroes.p1;
+    hero.heading = 0;
+    if (rival) {
+      sim.debugPlaceHero("p2", spot[0], spot[1] + 3);
+      sim.state.heroes.p2.heading = Math.PI;
+    }
+    sim.drainEvents();
+    return { sim, hero, spot, foeHero: sim.state.heroes.p2 };
+  };
+  const act = (sim: WorldSim, action: string, extra: Record<string, unknown> = {}, who = "p1") => {
+    const command = parseCommand({ type: "heroAction", action, ...extra });
+    if (command) sim.handleCommand(who, command);
+  };
+  type Strike = Extract<WorldEvent, { type: "heroStrike" }>;
+  const strikesOf = (events: WorldEvent[]) => events.filter((e): e is Strike => e.type === "heroStrike");
+
+  const dodgeCommand = parseCommand({ type: "heroAction", action: "dodge", dx: 3, dz: 4 });
+  check(
+    "ordres de combat validés côté serveur",
+    parseCommand({ type: "heroAction", action: "light" })?.type === "heroAction" &&
+      parseCommand({ type: "heroAction", action: "fly" }) === null &&
+      parseCommand({ type: "heroAction", action: "light", dx: Number.NaN }) === null &&
+      parseCommand({ type: "heroAction", action: "dash", targetId: "x".repeat(100) }) === null &&
+      dodgeCommand?.type === "heroAction" &&
+      Math.abs(dodgeCommand.dx - 0.6) < 1e-9,
+  );
+
+  // Combo : trois frappes distinctes, la troisième plus forte et qui repousse.
+  {
+    const { sim, spot } = arena();
+    const [foe] = armiesOf(sim, aiLordId("crown"));
+    sim.debugPlaceArmy(foe.id, spot[0], spot[1] + 4);
+    const kinds: string[] = [];
+    const damages: number[] = [];
+    const pushes: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const z0 = foe.z;
+      act(sim, "light", { targetId: foe.id });
+      const strike = strikesOf(stepFor(sim, 600))[0];
+      kinds.push(strike?.strike ?? "?");
+      damages.push(strike?.hits.find((h) => h.id === foe.id)?.damage ?? 0);
+      pushes.push(foe.z - z0);
+    }
+    check("combo léger : balayage, revers puis estocade", kinds.join(",") === "light1,light2,light3", kinds.join(","));
+    check(
+      "estocade : +50 % de dégâts et recul",
+      Math.abs(damages[2] / damages[0] - 1.5) < 0.01 && pushes[2] > 2 && pushes[2] > pushes[0] * 2,
+      `${damages.map((d) => d.toFixed(2)).join(" / ")} ; recul ${pushes.map((p) => p.toFixed(1)).join(" / ")}`,
+    );
+    // Un coup dans le vide : le combo repart de zéro.
+    sim.debugPlaceArmy(foe.id, spot[0] + 60, spot[1]);
+    act(sim, "light");
+    stepFor(sim, 600);
+    sim.debugPlaceArmy(foe.id, spot[0], spot[1] + 4);
+    act(sim, "light", { targetId: foe.id });
+    check("un coup manqué remet le combo à zéro", strikesOf(stepFor(sim, 600))[0]?.strike === "light1");
+  }
+
+  // Frappe lourde : armé, cône, défense ignorée, endurance.
+  {
+    const { sim, hero, spot } = arena();
+    const [left, right] = armiesOf(sim, aiLordId("crown"));
+    sim.debugPlaceArmy(left.id, spot[0] - 3, spot[1] + 5);
+    sim.debugPlaceArmy(right.id, spot[0] + 3, spot[1] + 5);
+    act(sim, "heavy", { dx: 0, dz: 1 });
+    const early = strikesOf(stepFor(sim, 300));
+    const late = strikesOf(stepFor(sim, 300));
+    const heavy = late.find((s) => s.strike === "heavy");
+    check("frappe lourde : l'épée se lève avant de s'abattre", early.length === 0 && !!heavy);
+    check(
+      "frappe lourde : tout le cône est touché, défense ignorée",
+      heavy?.hits.length === 2 && heavy.hits.every((h) => h.damage >= 3 && h.crit),
+      heavy?.hits.map((h) => h.damage.toFixed(2)).join(" / "),
+    );
+    check("frappe lourde : 30 d'endurance", hero.stamina <= 71 && hero.stamina >= 69, hero.stamina.toFixed(1));
+    stepFor(sim, 3_000);
+    check("l'endurance remonte vite au repos", hero.stamina === 100, hero.stamina.toFixed(1));
+    hero.stamina = 10;
+    act(sim, "heavy", { dx: 0, dz: 1 });
+    check("hors d'haleine : pas de frappe lourde", strikesOf(stepFor(sim, 700)).length === 0);
+  }
+
+  // Esquive : ruée, recharge, invulnérabilité.
+  {
+    const { sim, hero, spot } = arena();
+    act(sim, "dodge", { dx: 1, dz: 0 });
+    stepFor(sim, 400);
+    const moved = hero.x - spot[0];
+    check("esquive : bond de côté de 7 pas", moved > 6 && moved < 7.5 && Math.abs(hero.z - spot[1]) < 0.5 && hero.stamina <= 76, `${moved.toFixed(2)} pas`);
+    const x0 = hero.x;
+    act(sim, "dodge", { dx: 1, dz: 0 });
+    stepFor(sim, 400);
+    check("esquive : 2,5 s de recharge", hero.x === x0);
+
+    const duel = arena(true);
+    act(duel.sim, "heavy", { dx: 0, dz: -1 }, "p2");
+    stepFor(duel.sim, 200);
+    act(duel.sim, "dodge", { dx: 1, dz: 0 });
+    const hp = duel.hero.hp;
+    stepFor(duel.sim, 500);
+    check("esquive : la frappe lourde ne touche pas", duel.hero.hp === hp, `${(hp - duel.hero.hp).toFixed(1)} PV perdus`);
+  }
+
+  // Garde : parade parfaite, coup paré, garde brisée.
+  {
+    const { sim, hero, foeHero } = arena(true);
+    act(sim, "guard");
+    act(sim, "light", { dx: 0, dz: -1 }, "p2");
+    const events = stepFor(sim, 300);
+    const parry = events.find((e): e is Extract<WorldEvent, { type: "heroParry" }> => e.type === "heroParry");
+    check(
+      "parade parfaite : aucun dégât, l'attaquant est étourdi",
+      !!parry && parry.attackerId === "hero:p2" && hero.hp === hero.maxHp && foeHero.pose === "stun" && hero.pose === "parry",
+      `${foeHero.pose} / ${hero.pose}`,
+    );
+    act(sim, "light", { dx: 0, dz: -1 }, "p2");
+    check("étourdi : l'attaquant ne peut plus frapper", strikesOf(stepFor(sim, 400)).length === 0);
+    stepFor(sim, 1_200);
+    act(sim, "guardEnd");
+
+    const late = arena(true);
+    act(late.sim, "guard");
+    stepFor(late.sim, 600);
+    act(late.sim, "light", { dx: 0, dz: -1 }, "p2");
+    const blocked = strikesOf(stepFor(late.sim, 300))[0]?.hits[0];
+    check(
+      "garde tardive : coup paré, dégâts réduits, endurance entamée",
+      !!blocked?.blocked && late.hero.hp > late.hero.maxHp - 2 && late.hero.hp < late.hero.maxHp && late.hero.stamina === 90,
+      `${(late.hero.maxHp - late.hero.hp).toFixed(2)} PV, endurance ${late.hero.stamina}`,
+    );
+    stepFor(late.sim, 500);
+    act(late.sim, "heavy", { dx: 0, dz: -1 }, "p2");
+    stepFor(late.sim, 600);
+    check(
+      "frappe lourde : la garde est brisée",
+      !late.hero.guarding && late.hero.pose === "stagger" && late.hero.hp < late.hero.maxHp - 8,
+      `${late.hero.pose}, ${late.hero.hp.toFixed(1)} PV`,
+    );
+  }
+
+  // Coup de grâce : bond, mort de la cible, soin.
+  {
+    const { sim, hero, spot } = arena();
+    const [weak, fresh] = armiesOf(sim, aiLordId("crown"));
+    weak.count = 6;
+    sim.debugPlaceArmy(weak.id, spot[0], spot[1] + 10);
+    sim.debugPlaceArmy(fresh.id, spot[0] + 40, spot[1]);
+    hero.hp = 30;
+    act(sim, "execute", { targetId: fresh.id });
+    check("coup de grâce refusé sur une cible en pleine forme", strikesOf(stepFor(sim, 100)).length === 0 && sim.state.armies[fresh.id]?.count === fresh.count);
+    act(sim, "execute", { targetId: weak.id });
+    const events = stepFor(sim, 500);
+    const strike = strikesOf(events).find((s) => s.strike === "execute");
+    check(
+      "coup de grâce : bond sur la cible, coup fatal et critique",
+      !!strike?.hits[0]?.crit && !sim.state.armies[weak.id] && Math.hypot(hero.x - spot[0], hero.z - spot[1] - 10) < 4,
+      `à ${Math.hypot(hero.x - spot[0], hero.z - spot[1] - 10).toFixed(1)} pas`,
+    );
+    check("coup de grâce : le Seigneur regagne 15 % de ses PV", Math.abs(hero.hp - 39) < 0.01, hero.hp.toFixed(1));
+  }
+
+  // Charge éclair : ruée sur la cible verrouillée, impact à l'arrivée.
+  {
+    const { sim, hero, spot } = arena();
+    const [foe] = armiesOf(sim, aiLordId("crown"));
+    sim.debugPlaceArmy(foe.id, spot[0], spot[1] + 18);
+    act(sim, "dash", { targetId: foe.id });
+    const events = stepFor(sim, 700);
+    const impact = strikesOf(events).find((s) => s.strike === "dash");
+    check(
+      "charge éclair : ruée fulgurante et impact",
+      !!impact?.hits.some((h) => h.id === foe.id) && Math.hypot(hero.x - foe.x, hero.z - foe.z) < 6 && hero.stamina <= 81,
+      `à ${Math.hypot(hero.x - foe.x, hero.z - foe.z).toFixed(1)} pas`,
     );
   }
 }

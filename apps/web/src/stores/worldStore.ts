@@ -10,6 +10,7 @@ import {
   type WorldSnapshot,
 } from "@realms/shared";
 import { create } from "zustand";
+import { emitCombatEvent } from "@/game/lord/combatFeel";
 import { describeEvent } from "@/network/describeEvent";
 import { structuralShare } from "@/network/structuralShare";
 import type { ConnectionMode, GameConnection } from "@/network/types";
@@ -59,8 +60,11 @@ interface WorldStoreState {
   toasts: Toast[];
   betrayal: BetrayalAlert | null;
   succession: SuccessionAlert | null;
-  /** Demande de recentrage de la caméra (campement, château assiégé…). */
-  cameraFocus: { id: number; x: number; z: number } | null;
+  /**
+   * Demande de recentrage de la caméra (campement, château assiégé…).
+   * `distance` et `elevation` (radians) reculent et relèvent la vue : sans eux, le zoom actuel est gardé.
+   */
+  cameraFocus: { id: number; x: number; z: number; distance?: number; elevation?: number } | null;
 
   attach(connection: GameConnection, offlineReason: string | null): void;
   detach(): void;
@@ -76,7 +80,7 @@ interface WorldStoreState {
   dismissToast(id: number): void;
   clearBetrayal(): void;
   clearSuccession(): void;
-  focusCamera(x: number, z: number): void;
+  focusCamera(x: number, z: number, frame?: { distance: number; elevation: number }): void;
 }
 
 let nextId = 1;
@@ -116,6 +120,7 @@ export const useWorldStore = create<WorldStoreState>()((set, get) => ({
   receiveEvent: (event) => {
     const { snapshot, playerId } = get();
     if (!snapshot || !playerId) return;
+    if (event.type === "heroStrike" || event.type === "heroParry") return emitCombatEvent(event);
 
     if (event.type === "betrayal") {
       set({
@@ -182,7 +187,7 @@ export const useWorldStore = create<WorldStoreState>()((set, get) => ({
 
   clearSuccession: () => set({ succession: null }),
 
-  focusCamera: (x, z) => set({ cameraFocus: { id: nextId++, x, z } }),
+  focusCamera: (x, z, frame) => set({ cameraFocus: { id: nextId++, x, z, distance: frame?.distance, elevation: frame?.elevation } }),
 }));
 
 /* ------------------------------ Sélecteurs ------------------------------ */

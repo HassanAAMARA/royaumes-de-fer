@@ -10,6 +10,48 @@ import {
   siegeRange,
 } from "../castles";
 import {
+  ARMY_STRIKE_RADIUS,
+  COMBO_CANCEL_RATIO,
+  COMBO_WINDOW_MS,
+  DASH_COOLDOWN_MS,
+  DASH_MAX_DISTANCE,
+  DASH_SPEED,
+  DASH_STOP_SHORT,
+  DODGE_COOLDOWN_MS,
+  DODGE_COST,
+  DODGE_DISTANCE,
+  DODGE_DURATION_MS,
+  DODGE_INVULNERABLE_MS,
+  EXECUTE_COOLDOWN_MS,
+  EXECUTE_HEAL_RATIO,
+  EXECUTE_INSPIRE_BONUS,
+  EXECUTE_INSPIRE_MS,
+  EXECUTE_INSPIRE_RADIUS,
+  EXECUTE_RANGE,
+  EXECUTE_THRESHOLD,
+  GUARD_BLOCK_STAMINA,
+  GUARD_BREAK_STUN_MS,
+  GUARD_DAMAGE_REDUCTION,
+  GUARD_SPEED_FACTOR,
+  HERO_STRIKE_RADIUS,
+  HIT_REACT_MS,
+  inStrikeCone,
+  nextComboStep,
+  PARRY_POSE_MS,
+  PARRY_STUN_MS,
+  PASSIVE_ATTACK_DELAY_MS,
+  PERFECT_PARRY_MS,
+  planDash,
+  STAMINA_MAX,
+  STAMINA_REGEN_DELAY_MS,
+  STAMINA_REGEN_PER_S,
+  STRIKE_SPEED_FACTOR,
+  STRIKES,
+  type HeroActionId,
+  type HeroPose,
+  type StrikeKind,
+} from "../combat";
+import {
   COUNCIL_DILEMMAS,
   COUNCIL_MAX_INTERVAL_MS,
   COUNCIL_MIN_INTERVAL_MS,
@@ -86,6 +128,7 @@ import {
   type Hero,
   type Lord,
   type NoticeTone,
+  type StrikeHit,
   type WorldEvent,
   type WorldSnapshot,
 } from "../world";
@@ -117,6 +160,9 @@ const AI_UNIT_WEIGHTS: [UnitType, number][] = [
 const CAMP_MIN_CASTLE_DISTANCE = 55;
 /** Le Seigneur se tient devant la porte de son château principal. */
 const HERO_GATE_DISTANCE = 32;
+/** Un Seigneur ennemi qui s'approche de la porte fait sortir Warrok. Au-delà, il regagne son poste. */
+const HERO_DUEL_SALLY = 50;
+const HERO_DUEL_LEASH = 105;
 /** Les derniers dilemmes soumis ne reviennent pas tout de suite. */
 const COUNCIL_MEMORY = 3;
 
@@ -175,6 +221,55 @@ interface GarrisonDuty {
   returning: boolean;
 }
 
+/** Frappe armée par un Seigneur, résolue à `hitAtMs`. */
+interface PendingStrike {
+  kind: StrikeKind;
+  startMs: number;
+  hitAtMs: number;
+  endMs: number;
+  heading: number;
+  targetId: string;
+  resolved: boolean;
+}
+
+/** Déplacement scripté du Seigneur : esquive, charge éclair ou bond de l'exécution. */
+interface ScriptedMove {
+  dx: number;
+  dz: number;
+  speed: number;
+  untilMs: number;
+  /** Le Seigneur fait face à sa course (sinon il garde son orientation : pas de côté). */
+  face: boolean;
+  /** Charge éclair : percute les ennemis à l'arrivée. */
+  impact: boolean;
+}
+
+/** État de combat d'un Seigneur (non synchronisé : seules la posture et l'endurance le sont). */
+interface HeroCombat {
+  strike: PendingStrike | null;
+  move: ScriptedMove | null;
+  comboStep: number;
+  comboLanded: boolean;
+  comboUntilMs: number;
+  guardSinceMs: number;
+  stunnedUntilMs: number;
+  invulnerableUntilMs: number;
+  poseUntilMs: number;
+  /** Dernier effort (frappe, esquive, coup paré) : retarde la régénération et coupe l'attaque passive. */
+  lastActionMs: number;
+  dashReadyAtMs: number;
+  executeReadyAtMs: number;
+  /** Seigneurs IA : prochaine frappe possible. */
+  aiNextStrikeMs: number;
+}
+
+interface HeroDamageResult {
+  damage: number;
+  blocked: boolean;
+  parried: boolean;
+  dodged: boolean;
+}
+
 /**
  * Simulation autoritaire du monde, sans dépendance réseau ni rendu.
  * Exécutée par le serveur Colyseus (source de vérité) ou localement en mode solo.
@@ -199,21 +294,31 @@ export class WorldSim {
   private readonly duties = new Map<string, GarrisonDuty>();
   /** Dernier recalcul de trajet de chaque régiment de la suite (temps de jeu). */
   private readonly escortRepaths = new Map<string, number>();
+  /** Combat d'action des Seigneurs (clé : id du Seigneur). */
+  private readonly combat = new Map<string, HeroCombat>();
+  /** Régiments étourdis par une parade parfaite : ni frappe ni marche jusqu'à l'échéance. */
+  private readonly armyStuns = new Map<string, number>();
+  /** Régiments galvanisés par un coup de grâce de leur Seigneur (attaque accrue jusqu'à l'échéance). */
+  private readonly inspired = new Map<string, number>();
   private campSites: Point[] | null = null;
   private frozen = false;
   private crownedLordId: string | null = null;
   private random: () => number;
   /** Tirages du Conseil séparés de ceux de l'IA : ajouter un joueur ne change pas le comportement des IA. */
   private councilRandom: () => number;
+  /** Choix des coups des Seigneurs IA, séparés eux aussi des décisions stratégiques. */
+  private combatRandom: () => number;
 
   constructor(private readonly options: WorldSimOptions = {}) {
     const seed = options.seed ?? 0x5eed;
     this.random = createRandom(seed);
     this.councilRandom = createRandom(seed ^ 0xc0c0a);
+    this.combatRandom = createRandom(seed ^ 0xb10de);
     for (const seatId of SEAT_IDS) {
       const lord = this.createAiLord(seatId);
       this.state.castles[seatId] = { id: seatId, ownerId: lord.id, hp: CASTLE_MAX_HP, maxHp: CASTLE_MAX_HP, besieged: false };
       this.spawnGarrison(lord.id);
+      this.spawnHero(lord);
     }
   }
 
@@ -270,8 +375,9 @@ export class WorldSim {
       const existing = this.state.lords[aiId];
       Object.assign(castle, { ownerId: aiId, hp: castle.maxHp, besieged: false });
       if (!existing) {
-        this.createAiLord(castle.id);
+        const restored = this.createAiLord(castle.id);
         this.spawnGarrison(aiId);
+        this.spawnHero(restored);
       }
     }
   }
@@ -311,6 +417,8 @@ export class WorldSim {
         return this.dismissEscort(lord);
       case "heroCharge":
         return this.orderHeroCharge(lord, command.targetId);
+      case "heroAction":
+        return this.heroAction(lord, command.action, command.targetId, command.dx, command.dz);
       case "moveCamp":
         return this.moveCamp(lord, command.armyId);
       case "proposePact":
@@ -487,11 +595,17 @@ export class WorldSim {
       respawnAtMs: 0,
       generation: previous?.generation ?? 1,
       engagedId: "",
+      stamina: STAMINA_MAX,
+      pose: "",
+      poseSeq: previous?.poseSeq ?? 0,
+      guarding: false,
+      dodgeReadyAtMs: 0,
     };
     this.paths.delete(heroTargetId(lord.id));
     this.steering.delete(lord.id);
     this.charges.delete(lord.id);
     this.focus.delete(lord.id);
+    this.combat.delete(lord.id);
   }
 
   /** Devant la porte du château principal, ou au cœur du campement d'exil. */
@@ -520,12 +634,15 @@ export class WorldSim {
       moving: false,
       fighting: false,
       engagedId: "",
+      guarding: false,
+      pose: "",
       respawnAtMs: this.state.gameTimeMs + HERO_RESPAWN_MS,
     });
     this.paths.delete(heroTargetId(hero.id));
     this.steering.delete(hero.id);
     this.charges.delete(hero.id);
     this.focus.delete(hero.id);
+    this.combat.delete(hero.id);
     // Sans Seigneur à suivre, la suite regagne le château.
     this.dismissEscort(lord, "Le Seigneur est tombé : sa suite regagne le château.");
     this.events.push({
@@ -547,6 +664,367 @@ export class WorldSim {
       const where = lord.exiled ? "au campement d'exil" : `devant ${SEATS[capitalOf(this.state, lord)?.id ?? lord.seatId].name}`;
       this.notice(lord.id, "success", `${heroDisplayName(lord.house.lord.name, hero.generation)} relève l'épée de son père ${where}.`);
     }
+  }
+
+  /* ------------------------------ Combat d'action ------------------------------ */
+
+  private combatOf(hero: Hero): HeroCombat {
+    let state = this.combat.get(hero.id);
+    if (!state) {
+      state = {
+        strike: null,
+        move: null,
+        comboStep: 0,
+        comboLanded: false,
+        comboUntilMs: 0,
+        guardSinceMs: 0,
+        stunnedUntilMs: 0,
+        invulnerableUntilMs: 0,
+        poseUntilMs: 0,
+        lastActionMs: -Infinity,
+        dashReadyAtMs: 0,
+        executeReadyAtMs: 0,
+        aiNextStrikeMs: 0,
+      };
+      this.combat.set(hero.id, state);
+    }
+    return state;
+  }
+
+  private setPose(hero: Hero, pose: HeroPose, durationMs: number) {
+    hero.pose = pose;
+    hero.poseSeq++;
+    this.combatOf(hero).poseUntilMs = this.state.gameTimeMs + durationMs;
+  }
+
+  /** Le Seigneur est déjà engagé dans un mouvement (frappe ou ruée). Une frappe légère peut couper la fin d'une autre. */
+  private busy(c: HeroCombat, now: number, comboCancel = false) {
+    if (c.move && c.move.untilMs > now) return true;
+    const strike = c.strike;
+    if (!strike || now >= strike.endMs) return false;
+    if (!comboCancel || !strike.resolved || !strike.kind.startsWith("light")) return true;
+    return now < strike.startMs + (strike.endMs - strike.startMs) * COMBO_CANCEL_RATIO;
+  }
+
+  private heroAction(lord: Lord, action: HeroActionId, targetId: string, dx: number, dz: number) {
+    const hero = this.livingHero(lord);
+    if (!hero) return;
+    const c = this.combatOf(hero);
+    const now = this.state.gameTimeMs;
+    if (c.stunnedUntilMs > now && action !== "guardEnd") return;
+    switch (action) {
+      case "guard":
+        return this.raiseGuard(hero, c, now);
+      case "guardEnd":
+        return this.lowerGuard(hero);
+      case "dodge":
+        return this.dodge(hero, c, now, dx, dz);
+      case "light": {
+        if (this.busy(c, now, true)) return;
+        const step = nextComboStep(c.comboStep, c.comboLanded, now <= c.comboUntilMs);
+        this.beginStrike(hero, c, `light${step}`, this.aimHeading(hero, targetId, dx, dz));
+        return;
+      }
+      case "heavy":
+        if (this.busy(c, now, true)) return;
+        this.beginStrike(hero, c, "heavy", this.aimHeading(hero, targetId, dx, dz));
+        return;
+      case "execute":
+        return this.execute(hero, c, now, targetId);
+      case "dash":
+        return this.flashCharge(lord, hero, c, now, targetId);
+    }
+  }
+
+  /** Orientation d'une frappe : vers la cible verrouillée si elle est à portée de lame, sinon la direction visée. */
+  private aimHeading(hero: Hero, targetId: string, dx: number, dz: number) {
+    const target = targetId ? this.attackTarget(hero.ownerId, targetId) : null;
+    if (target && target.kind !== "castle") {
+      const reach = STRIKES.heavy.range + (target.kind === "army" ? ARMY_STRIKE_RADIUS : HERO_STRIKE_RADIUS) + 1.5;
+      if (Math.hypot(target.x - hero.x, target.z - hero.z) <= reach) return Math.atan2(target.x - hero.x, target.z - hero.z);
+    }
+    return dx === 0 && dz === 0 ? hero.heading : Math.atan2(dx, dz);
+  }
+
+  private beginStrike(hero: Hero, c: HeroCombat, kind: StrikeKind, heading: number, targetId = "") {
+    const spec = STRIKES[kind];
+    if (hero.stamina < spec.staminaCost) return false;
+    const now = this.state.gameTimeMs;
+    hero.stamina -= spec.staminaCost;
+    hero.heading = heading;
+    hero.guarding = false;
+    c.lastActionMs = now;
+    c.strike = { kind, startMs: now, hitAtMs: now + spec.windupMs, endMs: now + spec.durationMs, heading, targetId, resolved: false };
+    this.setPose(hero, kind, spec.durationMs);
+    return true;
+  }
+
+  private raiseGuard(hero: Hero, c: HeroCombat, now: number) {
+    if (hero.guarding) return;
+    // La garde coupe l'armé d'une frappe légère, pas celui d'une frappe lourde ni une ruée.
+    if (c.move && c.move.untilMs > now) return;
+    if (c.strike && !c.strike.resolved) {
+      if (!c.strike.kind.startsWith("light")) return;
+      c.strike = null;
+    }
+    hero.guarding = true;
+    c.guardSinceMs = now;
+    this.setPose(hero, "guard", 0);
+  }
+
+  private lowerGuard(hero: Hero) {
+    if (!hero.guarding) return;
+    hero.guarding = false;
+    if (hero.pose === "guard") this.setPose(hero, "", 0);
+  }
+
+  /** Esquive : ruée brève dans la direction voulue (en arrière par défaut), invulnérable un instant. */
+  private dodge(hero: Hero, c: HeroCombat, now: number, dx: number, dz: number) {
+    if (now < hero.dodgeReadyAtMs || hero.stamina < DODGE_COST) return;
+    if (c.move && c.move.untilMs > now) return;
+    if (dx === 0 && dz === 0) {
+      dx = -Math.sin(hero.heading);
+      dz = -Math.cos(hero.heading);
+    }
+    // L'esquive annule une frappe en cours (même armée) : c'est la porte de sortie.
+    c.strike = null;
+    hero.guarding = false;
+    hero.stamina -= DODGE_COST;
+    hero.dodgeReadyAtMs = now + DODGE_COOLDOWN_MS;
+    c.lastActionMs = now;
+    c.invulnerableUntilMs = now + DODGE_INVULNERABLE_MS;
+    c.move = { dx, dz, speed: DODGE_DISTANCE / (DODGE_DURATION_MS / 1000), untilMs: now + DODGE_DURATION_MS, face: false, impact: false };
+    this.setPose(hero, "dodge", DODGE_DURATION_MS + 120);
+  }
+
+  /** Charge éclair : ruée fulgurante vers la cible, impact à l'arrivée, puis la charge continue. */
+  private flashCharge(lord: Lord, hero: Hero, c: HeroCombat, now: number, targetId: string) {
+    const target = this.attackTarget(lord.id, targetId);
+    if (!target) return this.notice(lord.id, "error", "Verrouillez d'abord un ennemi (Tab).");
+    const ready = target.kind !== "castle" && now >= c.dashReadyAtMs && hero.stamina >= STRIKES.dash.staminaCost && !this.busy(c, now);
+    const plan = ready ? planDash(hero.x, hero.z, target.x, target.z, target.kind === "army" ? DASH_STOP_SHORT : 1.6, DASH_MAX_DISTANCE, DASH_SPEED) : null;
+    // Hors d'haleine, en recharge ou déjà au contact : simple charge au pas de course.
+    if (!plan || plan.distance < 1.5) return this.orderHeroCharge(lord, targetId);
+    hero.stamina -= STRIKES.dash.staminaCost;
+    hero.guarding = false;
+    c.strike = null;
+    c.dashReadyAtMs = now + DASH_COOLDOWN_MS;
+    c.lastActionMs = now;
+    c.move = { dx: plan.dx, dz: plan.dz, speed: DASH_SPEED, untilMs: now + plan.durationMs, face: true, impact: true };
+    hero.heading = Math.atan2(plan.dx, plan.dz);
+    this.steering.delete(hero.id);
+    this.paths.delete(heroTargetId(hero.id));
+    this.charges.set(hero.id, target.id);
+    this.setPose(hero, "dash", plan.durationMs + STRIKES.dash.durationMs);
+  }
+
+  /** Coup de grâce : bond sur une cible à moins de 25 %, coup critique fatal, soin et troupes galvanisées. */
+  private execute(hero: Hero, c: HeroCombat, now: number, targetId: string) {
+    if (this.busy(c, now, true) || now < c.executeReadyAtMs) return;
+    const target = this.attackTarget(hero.ownerId, targetId);
+    if (!target || target.kind === "castle") return this.notice(hero.ownerId, "error", "Coup de grâce : verrouillez un régiment ou un Seigneur ennemi.");
+    if (this.vitality(target.id) > EXECUTE_THRESHOLD) return this.notice(hero.ownerId, "error", "La cible n'est pas assez affaiblie (moins de 25 %).");
+    const radius = target.kind === "army" ? ARMY_STRIKE_RADIUS : HERO_STRIKE_RADIUS;
+    if (Math.hypot(target.x - hero.x, target.z - hero.z) > EXECUTE_RANGE + radius) return this.notice(hero.ownerId, "error", "Trop loin pour le coup de grâce.");
+    const spec = STRIKES.execute;
+    const leapMs = spec.windupMs - 60;
+    const plan = planDash(hero.x, hero.z, target.x, target.z, target.kind === "army" ? 2.2 : 1.4, EXECUTE_RANGE + radius, 1);
+    if (plan && plan.distance > 0.2) {
+      c.move = { dx: plan.dx, dz: plan.dz, speed: plan.distance / (leapMs / 1000), untilMs: now + leapMs, face: true, impact: false };
+    }
+    const heading = Math.atan2(target.x - hero.x, target.z - hero.z);
+    this.beginStrike(hero, c, "execute", heading, target.id);
+    c.invulnerableUntilMs = now + spec.windupMs;
+    c.executeReadyAtMs = now + EXECUTE_COOLDOWN_MS;
+  }
+
+  /** Fin d'une ruée : la charge éclair percute les ennemis proches, puis la charge reprend depuis le point d'arrivée. */
+  private endScriptedMove(hero: Hero, c: HeroCombat) {
+    const move = c.move;
+    c.move = null;
+    if (!move?.impact) return;
+    const now = this.state.gameTimeMs;
+    const spec = STRIKES.dash;
+    c.strike = { kind: "dash", startMs: now, hitAtMs: now, endMs: now + spec.durationMs, heading: hero.heading, targetId: "", resolved: false };
+    const chargeId = this.charges.get(hero.id);
+    const target = chargeId ? this.attackTarget(hero.ownerId, chargeId) : null;
+    if (target) this.advanceCharge(hero, target, true);
+    else this.haltHero(hero);
+  }
+
+  /** Part de vie restante d'une cible (régiment : effectif / effectif complet). */
+  private vitality(id: string) {
+    if (id.startsWith("hero:")) {
+      const hero = this.state.heroes[id.slice("hero:".length)];
+      return hero ? hero.hp / hero.maxHp : 0;
+    }
+    const army = this.state.armies[id];
+    return army ? army.count / UNITS[army.unit].size : 0;
+  }
+
+  /** Frappes arrivées à l'impact, fins de posture. Appelé à chaque pas de simulation. */
+  private runHeroActions(now: number) {
+    for (const [heroId, c] of this.combat) {
+      const hero = this.state.heroes[heroId];
+      if (!hero?.alive) continue;
+      const strike = c.strike;
+      if (strike && !strike.resolved && now >= strike.hitAtMs) {
+        strike.resolved = true;
+        this.resolveStrike(hero, c, strike, now);
+      }
+      if (c.strike && now >= c.strike.endMs) c.strike = null;
+      if (hero.pose !== "" && hero.pose !== "guard" && now >= c.poseUntilMs) {
+        hero.pose = hero.guarding ? "guard" : "";
+        hero.poseSeq++;
+      }
+    }
+  }
+
+  private resolveStrike(hero: Hero, c: HeroCombat, strike: PendingStrike, now: number) {
+    if (strike.kind === "execute") return this.resolveExecute(hero, strike, now);
+    const spec = STRIKES[strike.kind];
+    const multiplier = this.attackMultiplier(hero, now);
+    const hits: StrikeHit[] = [];
+
+    for (const army of Object.values(this.state.armies)) {
+      if (!this.areHostile(hero.ownerId, army.ownerId)) continue;
+      if (!inStrikeCone(hero.x, hero.z, strike.heading, army.x, army.z, ARMY_STRIKE_RADIUS, spec)) continue;
+      const damage = (spec.soldiers * multiplier) / (spec.breaksGuard ? 1 : UNITS[army.unit].defense);
+      army.count -= damage;
+      army.fighting = true;
+      this.knockBack(army, hero.x, hero.z, spec.knockback);
+      hits.push({ id: army.id, x: army.x, z: army.z, damage, crit: spec.crit, blocked: false });
+      if (army.count < ARMY_REMOVAL_THRESHOLD) this.destroyArmy(army, hero.ownerId);
+    }
+
+    for (const other of Object.values(this.state.heroes)) {
+      if (!other.alive || other.id === hero.id || !this.areHostile(hero.ownerId, other.ownerId)) continue;
+      if (!inStrikeCone(hero.x, hero.z, strike.heading, other.x, other.z, HERO_STRIKE_RADIUS, spec)) continue;
+      const result = this.damageHero(other, spec.heroDamage * multiplier, hero.ownerId, heroTargetId(hero.id), spec.breaksGuard, true);
+      if (result.parried || result.dodged) continue;
+      if (!result.blocked) {
+        this.knockBack(other, hero.x, hero.z, spec.knockback);
+        // Une frappe puissante interrompt l'armé adverse.
+        const foe = this.combat.get(other.id);
+        if (foe?.strike && !foe.strike.resolved && spec.knockback >= 2.5) foe.strike = null;
+      }
+      if (other.alive) hits.push({ id: heroTargetId(other.id), x: other.x, z: other.z, damage: result.damage, crit: spec.crit, blocked: result.blocked });
+      else hits.push({ id: heroTargetId(other.id), x: other.x, z: other.z, damage: result.damage, crit: true, blocked: false });
+    }
+
+    if (strike.kind.startsWith("light")) {
+      c.comboStep = Number(strike.kind.slice(5));
+      c.comboLanded = hits.length > 0;
+      c.comboUntilMs = strike.endMs + COMBO_WINDOW_MS;
+    }
+    if (hits.length > 0) {
+      hero.fighting = true;
+      hero.engagedId = hits[0].id;
+      this.focus.set(hero.id, { id: hits[0].id, untilMs: now + ESCORT_FOCUS_GRACE_MS });
+    }
+    if (hits.length > 0 || strike.kind === "heavy" || strike.kind === "smash" || strike.kind === "dash") {
+      this.events.push({ type: "heroStrike", heroId: hero.id, strike: strike.kind, x: hero.x, z: hero.z, heading: strike.heading, hits });
+    }
+  }
+
+  private resolveExecute(hero: Hero, strike: PendingStrike, now: number) {
+    const target = this.attackTarget(hero.ownerId, strike.targetId);
+    if (!target || target.kind === "castle" || Math.hypot(target.x - hero.x, target.z - hero.z) > STRIKES.execute.range + ARMY_STRIKE_RADIUS) return;
+    let hit: StrikeHit | null = null;
+    if (target.kind === "army") {
+      const army = this.state.armies[target.id];
+      hit = { id: army.id, x: army.x, z: army.z, damage: army.count, crit: true, blocked: false };
+      this.destroyArmy(army, hero.ownerId);
+    } else {
+      const foe = this.state.heroes[target.id.slice("hero:".length)];
+      const result = this.damageHero(foe, foe.hp, hero.ownerId, heroTargetId(hero.id), true, true);
+      if (result.dodged) return;
+      hit = { id: target.id, x: foe.x, z: foe.z, damage: result.damage, crit: true, blocked: false };
+    }
+    hero.hp = Math.min(hero.maxHp, hero.hp + hero.maxHp * EXECUTE_HEAL_RATIO);
+    for (const army of this.armiesOf(hero.ownerId)) {
+      if (Math.hypot(army.x - hero.x, army.z - hero.z) <= EXECUTE_INSPIRE_RADIUS) this.inspired.set(army.id, now + EXECUTE_INSPIRE_MS);
+    }
+    this.events.push({ type: "heroStrike", heroId: hero.id, strike: "execute", x: hero.x, z: hero.z, heading: strike.heading, hits: [hit] });
+  }
+
+  /**
+   * Dégâts reçus par un Seigneur : esquive (invulnérable), garde (réduits), parade parfaite (aucun, l'attaquant est
+   * étourdi) ou garde brisée par une frappe lourde. `attackerId` : régiment ou « hero:<id> ».
+   */
+  private damageHero(target: Hero, damage: number, killerId: string, attackerId: string, breaksGuard: boolean, react: boolean): HeroDamageResult {
+    const c = this.combatOf(target);
+    const now = this.state.gameTimeMs;
+    const result: HeroDamageResult = { damage: 0, blocked: false, parried: false, dodged: false };
+    if (c.invulnerableUntilMs > now) return { ...result, dodged: true };
+
+    if (target.guarding) {
+      if (breaksGuard) {
+        target.guarding = false;
+        c.stunnedUntilMs = now + GUARD_BREAK_STUN_MS;
+        this.setPose(target, "stagger", GUARD_BREAK_STUN_MS);
+        react = false;
+      } else if (now - c.guardSinceMs <= PERFECT_PARRY_MS) {
+        this.stunAttacker(attackerId, now);
+        this.setPose(target, "parry", PARRY_POSE_MS);
+        this.events.push({ type: "heroParry", heroId: target.id, attackerId, x: target.x, z: target.z, stunMs: PARRY_STUN_MS });
+        return { ...result, parried: true };
+      } else {
+        damage *= 1 - GUARD_DAMAGE_REDUCTION;
+        target.stamina = Math.max(0, target.stamina - GUARD_BLOCK_STAMINA);
+        c.lastActionMs = now;
+        result.blocked = true;
+        react = false;
+        // À bout de souffle, la garde cède.
+        if (target.stamina <= 0) {
+          target.guarding = false;
+          c.stunnedUntilMs = now + GUARD_BREAK_STUN_MS;
+          this.setPose(target, "stagger", GUARD_BREAK_STUN_MS);
+        }
+      }
+    }
+
+    result.damage = damage;
+    target.hp -= damage;
+    if (react && damage >= 3 && !(c.strike && !c.strike.resolved) && !(c.move && c.move.untilMs > now)) this.setPose(target, "hit", HIT_REACT_MS);
+    if (target.hp <= 0) this.heroFalls(target, killerId);
+    return result;
+  }
+
+  private stunAttacker(attackerId: string, now: number) {
+    if (attackerId.startsWith("hero:")) {
+      const attacker = this.state.heroes[attackerId.slice("hero:".length)];
+      if (!attacker?.alive) return;
+      const c = this.combatOf(attacker);
+      c.stunnedUntilMs = now + PARRY_STUN_MS;
+      c.strike = null;
+      attacker.guarding = false;
+      this.setPose(attacker, "stun", PARRY_STUN_MS);
+      return;
+    }
+    if (this.state.armies[attackerId]) this.armyStuns.set(attackerId, now + PARRY_STUN_MS);
+  }
+
+  /** Recul sous l'impact, en glissant le long des obstacles (eau, remparts). */
+  private knockBack(mover: Mover, fromX: number, fromZ: number, distance: number) {
+    if (distance <= 0) return;
+    const dx = mover.x - fromX;
+    const dz = mover.z - fromZ;
+    const length = Math.hypot(dx, dz);
+    if (length < 1e-3) return;
+    const result = steerHero(mover.x, mover.z, dx / length, dz / length, distance, this.frozen);
+    mover.x = result.x;
+    mover.z = result.z;
+  }
+
+  /** Seigneur IA au contact : coups télégraphiés (fauche, parfois un écrasement qui brise la garde). */
+  private aiStrike(hero: Hero, foe: Hero, now: number) {
+    const c = this.combatOf(hero);
+    if (now < c.aiNextStrikeMs || c.stunnedUntilMs > now || this.busy(c, now)) return;
+    if (Math.hypot(foe.x - hero.x, foe.z - hero.z) > STRIKES.brute.range + 0.5) return;
+    const kind: StrikeKind = this.combatRandom() < 0.3 ? "smash" : "brute";
+    this.beginStrike(hero, c, kind, Math.atan2(foe.x - hero.x, foe.z - hero.z));
+    c.aiNextStrikeMs = now + STRIKES[kind].durationMs + 700;
   }
 
   /* ------------------------------ Conseil Restreint ------------------------------ */
@@ -1066,11 +1544,13 @@ export class WorldSim {
       this.moveHeroes(nextTick - cursor);
       cursor = nextTick;
       this.state.gameTimeMs = cursor;
+      this.runHeroActions(cursor);
       this.tick(cursor);
     }
     this.moveArmies(end - cursor);
     this.moveHeroes(end - cursor);
     this.state.gameTimeMs = end;
+    this.runHeroActions(end);
   }
 
   drainEvents(): WorldEvent[] {
@@ -1085,8 +1565,10 @@ export class WorldSim {
 
   private moveArmies(dtMs: number) {
     if (dtMs <= 0) return;
+    const now = this.state.gameTimeMs;
     for (const army of Object.values(this.state.armies)) {
       if (!army.moving) continue;
+      if ((this.armyStuns.get(army.id) ?? 0) > now) continue;
       // Un régiment en mission marque l'arrêt tant qu'il est aux prises avec l'ennemi.
       if (army.fighting && (army.siegeTargetId || army.chaseTargetId)) continue;
 
@@ -1132,14 +1614,41 @@ export class WorldSim {
     const now = this.state.gameTimeMs;
     for (const hero of Object.values(this.state.heroes)) {
       if (!hero.alive) continue;
-      const budget = (HERO_SPEED * dtMs) / 1000;
+      const c = this.combat.get(hero.id);
+      if (c && now - c.lastActionMs >= STAMINA_REGEN_DELAY_MS && !hero.guarding) {
+        hero.stamina = Math.min(STAMINA_MAX, hero.stamina + (STAMINA_REGEN_PER_S * dtMs) / 1000);
+      }
+
+      // Ruée scriptée (esquive, charge éclair, bond) : prioritaire sur la marche.
+      const move = c?.move;
+      if (c && move) {
+        const dt = Math.min(dtMs, move.untilMs - now);
+        if (dt > 0) {
+          const result = steerHero(hero.x, hero.z, move.dx, move.dz, (move.speed * dt) / 1000, this.frozen);
+          Object.assign(hero, { x: result.x, z: result.z, targetX: result.x, targetZ: result.z, moving: true });
+          if (move.face) hero.heading = Math.atan2(move.dx, move.dz);
+        }
+        if (now + dtMs >= move.untilMs) this.endScriptedMove(hero, c);
+        continue;
+      }
+
+      let factor = 1;
+      if (c && c.stunnedUntilMs > now) factor = 0;
+      else if (hero.guarding) factor = GUARD_SPEED_FACTOR;
+      else if (c?.strike && now < c.strike.endMs) factor = STRIKE_SPEED_FACTOR;
+      if (factor === 0) {
+        hero.moving = false;
+        continue;
+      }
+      const budget = (HERO_SPEED * factor * dtMs) / 1000;
 
       const steer = this.steering.get(hero.id);
       if (steer && steer.untilMs < now) this.steering.delete(hero.id);
       if (steer && steer.untilMs >= now) {
         const result = steerHero(hero.x, hero.z, steer.dx, steer.dz, budget, this.frozen);
         Object.assign(hero, { x: result.x, z: result.z, targetX: result.x, targetZ: result.z, moving: true });
-        hero.heading = Math.atan2(steer.dx, steer.dz);
+        // Pendant une frappe, le Seigneur garde la direction du coup.
+        if (factor === 1) hero.heading = Math.atan2(steer.dx, steer.dz);
         continue;
       }
 
@@ -1272,17 +1781,20 @@ export class WorldSim {
       hero.fighting = false;
       hero.engagedId = "";
     }
-    const heroHits = new Map<string, { damage: number; topDamage: number; killerId: string }>();
+    type HitEntry = { damage: number; topDamage: number; killerId: string; sourceId: string };
+    const heroHits = new Map<string, HitEntry>();
     /** Régiment ennemi le plus proche qui frappe chaque Seigneur : sa suite ira le châtier. */
     const heroAttackers = new Map<string, { armyId: string; distance: number }>();
 
-    const hits = new Map<string, { damage: number; topDamage: number; killerId: string }>();
-    const record = (into: typeof hits, id: string, damage: number, killerId: string) => {
-      const entry = into.get(id) ?? { damage: 0, topDamage: 0, killerId };
+    const hits = new Map<string, HitEntry>();
+    /** `sourceId` : auteur du coup le plus fort (régiment ou « hero:<id> »), étourdi en cas de parade parfaite. */
+    const record = (into: typeof hits, id: string, damage: number, killerId: string, sourceId = "") => {
+      const entry = into.get(id) ?? { damage: 0, topDamage: 0, killerId, sourceId };
       entry.damage += damage;
       if (damage > entry.topDamage) {
         entry.topDamage = damage;
         entry.killerId = killerId;
+        entry.sourceId = sourceId;
       }
       into.set(id, entry);
     };
@@ -1291,6 +1803,7 @@ export class WorldSim {
 
     for (const attacker of armies) {
       const def = UNITS[attacker.unit];
+      if ((this.armyStuns.get(attacker.id) ?? 0) > now) continue;
       let target: Army | null = null;
       let nearest = Infinity;
       for (const other of armies) {
@@ -1319,7 +1832,7 @@ export class WorldSim {
         heroTarget.fighting = true;
         const known = heroAttackers.get(heroTarget.id);
         if (!known || nearest < known.distance) heroAttackers.set(heroTarget.id, { armyId: attacker.id, distance: nearest });
-        record(heroHits, heroTarget.id, (attacker.count * def.attack * multiplier * COMBAT_RATE) / HERO_DEFENSE, attacker.ownerId);
+        record(heroHits, heroTarget.id, (attacker.count * def.attack * multiplier * COMBAT_RATE) / HERO_DEFENSE, attacker.ownerId, attacker.id);
         continue;
       }
 
@@ -1348,8 +1861,23 @@ export class WorldSim {
       hit(attacker.id, (CASTLE_DEFENSE_PER_TICK * (0.4 + 0.6 * (castle.hp / castle.maxHp))) / def.defense, castle.ownerId);
     }
 
-    // Le Seigneur frappe de sa grande épée le régiment ennemi le plus proche.
+    // Deux Seigneurs à portée d'épée se frappent l'un l'autre, avant les soldats.
     for (const hero of heroes) {
+      // Coup automatique : suspendu pendant les actions de combat, la garde ou l'étourdissement.
+      // Les Seigneurs IA, eux, frappent par coups télégraphiés (`aiStrike`) face à un autre Seigneur.
+      const c = this.combat.get(hero.id);
+      const passive = !hero.guarding && !(c && (now - c.lastActionMs < PASSIVE_ATTACK_DELAY_MS || c.stunnedUntilMs > now));
+      const foe = this.duelTarget(hero, heroes);
+      if (foe) {
+        hero.fighting = true;
+        hero.engagedId = heroTargetId(foe.id);
+        foe.fighting = true;
+        if (passive && this.state.lords[hero.ownerId]?.kind !== "ai") {
+          record(heroHits, foe.id, HERO_DAMAGE_PER_TICK * 2 * this.attackMultiplier(hero, now), hero.ownerId, heroTargetId(hero.id));
+        }
+        continue;
+      }
+
       let target: Army | null = null;
       let nearest = HERO_RANGE;
       for (const army of armies) {
@@ -1364,7 +1892,7 @@ export class WorldSim {
         hero.fighting = true;
         hero.engagedId = target.id;
         target.fighting = true;
-        hit(target.id, (HERO_DAMAGE_PER_TICK * this.attackMultiplier(hero, now)) / UNITS[target.unit].defense, hero.ownerId);
+        if (passive) hit(target.id, (HERO_DAMAGE_PER_TICK * this.attackMultiplier(hero, now)) / UNITS[target.unit].defense, hero.ownerId);
         continue;
       }
 
@@ -1403,8 +1931,7 @@ export class WorldSim {
         if (!hero.fighting) hero.hp = Math.min(hero.maxHp, hero.hp + HERO_REGEN_PER_TICK);
         continue;
       }
-      hero.hp -= entry.damage;
-      if (hero.hp <= 0) this.heroFalls(hero, entry.killerId);
+      if (hero.alive) this.damageHero(hero, entry.damage, entry.killerId, entry.sourceId, false, false);
     }
 
     for (const castle of Object.values(this.state.castles)) {
@@ -1571,6 +2098,7 @@ export class WorldSim {
       }
 
       this.defendCastles(lord);
+      this.duelEnemyLord(lord);
 
       if (now >= brain.nextOffensiveMs) {
         const idle = this.armiesOf(lord.id).filter((a) => !a.moving && !a.siegeTargetId && !a.chaseTargetId);
@@ -1592,6 +2120,66 @@ export class WorldSim {
       if (roll <= 0) return unit;
     }
     return "infantry";
+  }
+
+  /** Le Seigneur ennemi le plus proche, s'il est à portée d'épée. La cible d'une charge est choisie en premier. */
+  private duelTarget(hero: Hero, heroes: Hero[]): Hero | null {
+    const chargedId = this.charges.get(hero.id);
+    let charged: Hero | null = null;
+    let nearest: Hero | null = null;
+    let nearestDist = HERO_RANGE;
+    for (const other of heroes) {
+      if (other.id === hero.id || !this.areHostile(hero.ownerId, other.ownerId)) continue;
+      const distance = Math.hypot(other.x - hero.x, other.z - hero.z);
+      if (distance > HERO_RANGE) continue;
+      if (chargedId === heroTargetId(other.id)) charged = other;
+      if (distance <= nearestDist) {
+        nearestDist = distance;
+        nearest = other;
+      }
+    }
+    return charged ?? nearest;
+  }
+
+  /**
+   * Warrok sort de sa porte si un Seigneur ennemi approche, et il le poursuit jusqu'à la laisse.
+   * S'il s'éloigne, Warrok regagne son poste.
+   */
+  private duelEnemyLord(lord: Lord) {
+    const hero = this.livingHero(lord);
+    if (!hero) return;
+    const [homeX, homeZ] = this.heroSpawnPoint(lord);
+    let foe: Hero | null = null;
+    let best = HERO_DUEL_SALLY;
+    for (const other of Object.values(this.state.heroes)) {
+      const owner = this.state.lords[other.ownerId];
+      // Seulement un joueur : sinon les Seigneurs IA quittent leur porte pour se battre entre eux.
+      if (!other.alive || owner?.kind !== "player" || !this.areHostile(lord.id, other.ownerId)) continue;
+      const distance = Math.hypot(other.x - homeX, other.z - homeZ);
+      if (distance < best) {
+        best = distance;
+        foe = other;
+      }
+    }
+    const away = Math.hypot(hero.x - homeX, hero.z - homeZ);
+    if (foe && away <= HERO_DUEL_LEASH) {
+      this.charges.set(hero.id, heroTargetId(foe.id));
+      this.advanceCharge(hero, { id: heroTargetId(foe.id), kind: "hero", x: foe.x, z: foe.z });
+      this.aiStrike(hero, foe, this.state.gameTimeMs);
+      return;
+    }
+    this.charges.delete(hero.id);
+    if (away <= 4) {
+      if (hero.moving) this.haltHero(hero);
+      return;
+    }
+    if (hero.moving && Math.hypot(hero.targetX - homeX, hero.targetZ - homeZ) < 2) return;
+    const path = getNavGrid().findPath([hero.x, hero.z], [homeX, homeZ], this.frozen);
+    if (!path) return;
+    this.paths.set(heroTargetId(hero.id), path);
+    hero.targetX = homeX;
+    hero.targetZ = homeZ;
+    hero.moving = true;
   }
 
   /** Les régiments au repos se portent contre les assiégeants de leurs châteaux. */
@@ -1661,9 +2249,10 @@ export class WorldSim {
   }
 
   /** Furie du traître, Ferveur du Conseil et aura du Seigneur s'additionnent. */
-  private attackMultiplier(unit: { ownerId: string; x: number; z: number }, now: number) {
+  private attackMultiplier(unit: { id: string; ownerId: string; x: number; z: number }, now: number) {
     const lord = this.state.lords[unit.ownerId];
     let multiplier = 1;
+    if ((this.inspired.get(unit.id) ?? 0) > now) multiplier += EXECUTE_INSPIRE_BONUS;
     if (lord && lord.frenzyUntilMs > now) multiplier += BETRAYAL_ATTACK_BONUS;
     if (lord && lord.fervorUntilMs > now) multiplier += FERVOR_ATTACK_BONUS;
     if (lordAuraCovers(this.state, unit.ownerId, unit.x, unit.z)) multiplier += LORD_AURA_ATTACK_BONUS;
@@ -1723,6 +2312,7 @@ export class WorldSim {
     this.steering.delete(lordId);
     this.charges.delete(lordId);
     this.focus.delete(lordId);
+    this.combat.delete(lordId);
     this.recentDilemmas.delete(lordId);
     this.brains.delete(lordId);
     this.protectedUntil.delete(lordId);
@@ -1784,6 +2374,8 @@ export class WorldSim {
     this.paths.delete(armyId);
     this.duties.delete(armyId);
     this.escortRepaths.delete(armyId);
+    this.armyStuns.delete(armyId);
+    this.inspired.delete(armyId);
   }
 
   private createTreaty(proposerId: string, targetId: string, status: "pending" | "active") {

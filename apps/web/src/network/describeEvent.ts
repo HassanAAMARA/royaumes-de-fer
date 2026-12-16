@@ -98,5 +98,10 @@ export function describeEvent(
       return event.lordId === me
         ? { tone: "success", message: "Les cinq châteaux vous appartiennent : vous êtes couronné Souverain des Royaumes de Fer !" }
         : { tone: "info", message: `La Maison ${name(event.lordId)} tient les cinq châteaux et ceint la couronne des Royaumes de Fer.` };
+
+    // Effets visuels seulement (voir combatFeel).
+    case "heroStrike":
+    case "heroParry":
+      return null;
   }
 }

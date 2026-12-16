@@ -1,4 +1,4 @@
-import { CASTLE_RADIUS, castleTargetId, heroDisplayName, heroTargetId, SEAT_IDS, SEATS, UNITS } from "@realms/shared";
+import { CASTLE_RADIUS, castleTargetId, EXECUTE_THRESHOLD, heroDisplayName, heroTargetId, SEAT_IDS, SEATS, UNITS } from "@realms/shared";
 import type { useWorldStore } from "@/stores/worldStore";
 import { relationTo } from "../units/relations";
 
@@ -7,6 +7,7 @@ type StoreState = ReturnType<typeof useWorldStore.getState>;
 /** Portée du verrouillage et demi-angle du cône de visée (devant la caméra). */
 export const LOCK_RANGE = 48;
 const LOCK_HALF_ANGLE = 1.05;
+const EXECUTE_PROMPT = "R : COUP DE GRÂCE";
 /** Une cible verrouillée à la main se perd au-delà de cette distance. */
 const LOCK_KEEP_RANGE = LOCK_RANGE * 1.35;
 
@@ -61,7 +62,10 @@ export function lockCandidates(state: StoreState, x: number, z: number, yaw: num
         z: army.z,
         reach: 0,
         title: `${UNITS[army.unit].label} de ${house.name}`,
-        subtitle: `${Math.ceil(army.count)} soldats${army.fighting ? " · au combat" : ""}`,
+        subtitle:
+          army.count / UNITS[army.unit].size <= EXECUTE_THRESHOLD
+            ? `${Math.ceil(army.count)} soldats · ${EXECUTE_PROMPT}`
+            : `${Math.ceil(army.count)} soldats${army.fighting ? " · au combat" : ""}`,
       },
       army.ownerId,
     );
@@ -77,7 +81,7 @@ export function lockCandidates(state: StoreState, x: number, z: number, yaw: num
         z: hero.z,
         reach: 0,
         title: heroDisplayName(house.lord.name, hero.generation),
-        subtitle: `Seigneur de la Maison ${house.name}`,
+        subtitle: hero.hp / hero.maxHp <= EXECUTE_THRESHOLD ? `${Math.ceil(hero.hp)} PV · ${EXECUTE_PROMPT}` : `Seigneur de la Maison ${house.name} · ${Math.ceil(hero.hp)} PV`,
       },
       hero.ownerId,
     );

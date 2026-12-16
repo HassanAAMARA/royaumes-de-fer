@@ -53,6 +53,12 @@ export const HeroState = schema(
     respawnAtMs: t.number(),
     generation: t.number(),
     engagedId: t.string(),
+    stamina: t.number(),
+    /** Posture de combat (frappe, esquive, garde…), "" si libre ; poseSeq rejoue la même posture. */
+    pose: t.string(),
+    poseSeq: t.number(),
+    guarding: t.boolean(),
+    dodgeReadyAtMs: t.number(),
   },
   "HeroState",
 );

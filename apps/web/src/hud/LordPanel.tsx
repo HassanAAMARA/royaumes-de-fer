@@ -9,9 +9,11 @@ import {
   MAX_ESCORT_ARMIES,
   type Lord,
 } from "@realms/shared";
+import { focusMyCastle } from "@/game/camera/focusHome";
 import { toggleEscort } from "@/game/lord/escort";
 import { HouseShield } from "@/heraldry/HouseShield";
 import { selectEscortCount, selectMyHero, useWorldStore } from "@/stores/worldStore";
+import { CombatGauges } from "./CombatGauges";
 import { formatDuration } from "./format";
 import { ForgedPanel } from "./ui/ForgedPanel";
 
@@ -83,6 +85,7 @@ export function LordPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
                 style={{ width: `${Math.max(0, ratio * 100)}%` }}
               />
             </div>
+            {embodied && hero.alive && <CombatGauges stamina={hero.stamina} />}
             <div className="mt-0.5 text-[10px] tabular-nums text-stone-400">
               {hero.alive
                 ? `${Math.ceil(hero.hp)} / ${hero.maxHp} PV${hero.fighting ? " · au combat !" : ""}`
@@ -110,6 +113,17 @@ export function LordPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
         </div>
 
         <EscortRow alive={hero.alive} />
+
+        <button
+          type="button"
+          onClick={focusMyCastle}
+          title={me.exiled ? "Relever la vue et la ramener sur votre campement d'exil." : "Relever la vue et la ramener sur votre château, au-dessus des arbres."}
+          className="flex items-center justify-between rounded-sm border border-sky-700/60 bg-sky-950/40 px-3 py-1.5 text-[11px] text-sky-100 transition hover:border-sky-400 hover:text-white"
+        >
+          <span>{me.exiled ? "Mon campement" : "Mon château"}</span>
+          {/* En Vue Incarnée, C lève la garde. */}
+          {!embodied && <kbd className="rounded-sm border border-sky-700/80 bg-black/40 px-1.5 text-[10px] text-sky-300">C</kbd>}
+        </button>
 
         <button
           type="button"

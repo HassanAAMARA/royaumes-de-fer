@@ -13,7 +13,11 @@ const CHAPTERS = [
   },
   {
     title: "Votre Seigneur",
-    text: "Touche V : vous passez derrière lui. Z Q S D pour marcher, Tab pour changer de cible, F pour charger. Près de lui, vos régiments frappent plus fort. S'il tombe, son héritier reprend l'épée.",
+    text: "Touche V : vous passez derrière lui. Z Q S D pour marcher, Tab pour changer de cible. Approchez-vous du château d'un autre Seigneur : il sort et vous vous battez à l'épée. En Vue Stratégique, clic droit sur lui, votre Seigneur étant sélectionné, le lance à sa rencontre, et la touche C ramène la vue sur votre château. S'il tombe, son héritier reprend l'épée.",
+  },
+  {
+    title: "L'art de l'épée",
+    text: "En Vue Incarnée, clic gauche : trois coups enchaînés, le troisième (estocade) frappe plus fort et repousse. Clic maintenu ou A : frappe lourde qui brise la garde. Clic droit maintenu ou C : garde ; parer dans les premiers instants étourdit l'assaillant. Espace : esquive. F : charge éclair sur la cible. R : coup de grâce sur une cible presque vaincue, qui vous soigne et inspire vos troupes. L'endurance, sous la barre de vie, paie esquives et frappes lourdes.",
   },
   {
     title: "Garde et suite",
@@ -67,7 +71,7 @@ export function HelpGuide() {
         </div>
 
         <p className="mt-4 text-center text-[11px] text-[#3b2410]">
-          Glisser : caméra · Molette : zoom · H : masquer l&apos;interface · Échap ou F1 : fermer
+          Glisser : caméra · Molette : zoom · C : mon château (garde en Vue Incarnée) · H : masquer l&apos;interface · Échap ou F1 : fermer
         </p>
 
         <button

@@ -1,10 +1,19 @@
 "use client";
 
-import { HERO_SPEED, HERO_STEER_TIMEOUT_MS, insideCastleWalls, riversFrozen, steerHero } from "@realms/shared";
+import {
+  GUARD_SPEED_FACTOR,
+  HERO_SPEED,
+  HERO_STEER_TIMEOUT_MS,
+  insideCastleWalls,
+  riversFrozen,
+  steerHero,
+  STRIKE_SPEED_FACTOR,
+} from "@realms/shared";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { useWorldStore } from "@/stores/worldStore";
+import { cameraShakeOffset } from "../lord/combatFeel";
 import { BACK_KEYS, FORWARD_KEYS, heroControl, LEFT_KEYS, MOVEMENT_KEYS, RIGHT_KEYS } from "../lord/heroControl";
 import { HERO_HEIGHT } from "../units/LordAvatar";
 import { terrain } from "../world/heightmap";
@@ -27,6 +36,7 @@ const STEER_MIN_INTERVAL_MS = 90;
 const HARD_CORRECTION = 4;
 
 const goal = new THREE.Vector3();
+const shakeOffset = new THREE.Vector3();
 
 const isTyping = (target: EventTarget | null) => target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
 const pressed = (codes: string[]) => codes.some((code) => heroControl.keys.has(code));
@@ -113,6 +123,7 @@ export function ThirdPersonCamera() {
     if (!snapshot || !hero?.alive || !heroControl.ready) return;
 
     // 1. Intention du joueur, relative à l'orientation de la caméra.
+    const now = performance.now();
     const yaw = heroControl.yaw;
     const forward = (pressed(FORWARD_KEYS) ? 1 : 0) - (pressed(BACK_KEYS) ? 1 : 0);
     const strafe = (pressed(RIGHT_KEYS) ? 1 : 0) - (pressed(LEFT_KEYS) ? 1 : 0);
@@ -125,7 +136,6 @@ export function ThirdPersonCamera() {
     }
 
     // 2. Consigne au serveur : à chaque changement de cap, et régulièrement pendant la marche.
-    const now = performance.now();
     const last = sent.current;
     const changed = Math.hypot(dx - last.dx, dz - last.dz) > 0.02;
     if ((changed && now - last.at > STEER_MIN_INTERVAL_MS) || (length > 0 && now - last.at > STEER_RESEND_MS) || (changed && length === 0)) {
@@ -134,23 +144,35 @@ export function ThirdPersonCamera() {
     }
     heroControl.steering = length > 0;
 
-    // 3. Prédiction locale, mêmes règles que la simulation.
-    if (length > 0) {
-      const frozen = riversFrozen(snapshot.gameTimeMs);
-      const result = steerHero(heroControl.x, heroControl.z, dx, dz, HERO_SPEED * snapshot.timeScale * delta, frozen);
+    // 3. Prédiction locale, mêmes règles que la simulation (ruées, garde et frappes comprises).
+    const frozen = riversFrozen(snapshot.gameTimeMs);
+    const dash = heroControl.dash;
+    const dashing = !!dash && now < dash.until;
+    if (dash && dashing) {
+      const result = steerHero(heroControl.x, heroControl.z, dash.dx, dash.dz, dash.speed * snapshot.timeScale * delta, frozen);
       heroControl.x = result.x;
       heroControl.z = result.z;
-      heroControl.heading = Math.atan2(dx, dz);
-    } else if (hero.moving) {
-      // Marche ordonnée (clic droit) : on suit la simulation.
-      heroControl.heading = hero.heading;
+      if (dash.face) heroControl.heading = Math.atan2(dash.dx, dash.dz);
+    } else {
+      heroControl.dash = null;
+      const striking = now < heroControl.strikeUntil;
+      const factor = heroControl.guarding ? GUARD_SPEED_FACTOR : striking ? STRIKE_SPEED_FACTOR : 1;
+      if (length > 0) {
+        const result = steerHero(heroControl.x, heroControl.z, dx, dz, HERO_SPEED * factor * snapshot.timeScale * delta, frozen);
+        heroControl.x = result.x;
+        heroControl.z = result.z;
+        if (!striking) heroControl.heading = Math.atan2(dx, dz);
+      } else if (hero.moving && !striking) {
+        // Marche ordonnée (clic droit) : on suit la simulation.
+        heroControl.heading = hero.heading;
+      }
     }
 
-    // 4. Recalage sur la position autoritaire : doux à l'arrêt, franc en cas de gros écart.
+    // 4. Recalage sur la position autoritaire : doux à l'arrêt, franc en cas de gros écart (jamais en pleine ruée).
     const errorX = hero.x - heroControl.x;
     const errorZ = hero.z - heroControl.z;
     const error = Math.hypot(errorX, errorZ);
-    const rate = error > HARD_CORRECTION ? 6 : length > 0 ? 0 : hero.moving ? 10 : 3;
+    const rate = dashing ? 0 : error > HARD_CORRECTION ? 6 : length > 0 ? 0 : hero.moving ? 10 : 3;
     if (rate > 0 && error > 0.01) {
       const k = Math.min(1, delta * rate);
       heroControl.x += errorX * k;
@@ -189,8 +211,9 @@ export function ThirdPersonCamera() {
     const k = 1 - Math.exp(-delta * 9);
     view.position.lerp(goal.set(cx, cy, cz), k);
     view.look.lerp(goal.set(lookX, lookY, lookZ), Math.min(1, k * 1.6));
-    camera.position.copy(view.position);
-    camera.lookAt(view.look);
+    cameraShakeOffset(shakeOffset, now);
+    camera.position.copy(view.position).add(shakeOffset);
+    camera.lookAt(goal.copy(view.look).addScaledVector(shakeOffset, 0.5));
   }, -1);
 
   return null;

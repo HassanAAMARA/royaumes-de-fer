@@ -26,7 +26,7 @@ const RETURN_HEIGHT = 55;
 export function StrategicCameraControls({ target }: { target: [number, number, number] }) {
   const controls = useRef<ComponentRef<typeof OrbitControls>>(null);
   const handledFocus = useRef<number | null>(null);
-  const flight = useRef<{ x: number; z: number } | null>(null);
+    const flight = useRef<{ x: number; z: number; distance?: number; elevation?: number } | null>(null);
   const get = useThree((s) => s.get);
   const [initialTarget] = useState<[number, number, number]>(() => {
     const back = heroControl.returnTo;
@@ -49,24 +49,41 @@ export function StrategicCameraControls({ target }: { target: [number, number, n
     const focus = useWorldStore.getState().cameraFocus;
     if (focus && focus.id !== handledFocus.current) {
       handledFocus.current = focus.id;
-      flight.current = { x: focus.x, z: focus.z };
+      flight.current = { x: focus.x, z: focus.z, distance: focus.distance, elevation: focus.elevation };
     }
+
+    const ox = camera.position.x - c.target.x;
+    const oy = camera.position.y - c.target.y;
+    const oz = camera.position.z - c.target.z;
 
     // On décale caméra et cible ensemble pour ne pas déformer l'orbite.
     let dx = clamp(c.target.x, -PAN_LIMIT, PAN_LIMIT) - c.target.x;
     let dz = clamp(c.target.z, -PAN_LIMIT, PAN_LIMIT) - c.target.z;
     const goal = flight.current;
+    const k = goal ? Math.min(1, delta * FOCUS_SPEED) : 0;
     if (goal) {
-      const k = Math.min(1, delta * FOCUS_SPEED);
       dx += (goal.x - c.target.x) * k;
       dz += (goal.z - c.target.z) * k;
-      if (Math.hypot(goal.x - c.target.x, goal.z - c.target.z) < 0.5) flight.current = null;
     }
-    if (dx !== 0 || dz !== 0) {
-      c.target.x += dx;
-      c.target.z += dz;
+    c.target.x += dx;
+    c.target.z += dz;
+
+    if (goal?.distance != null && goal.elevation != null) {
+      // Recul et relèvement : sortir des arbres et voir le château par-dessus les crêtes.
+      const ground = terrain.heightAt(c.target.x, c.target.z);
+      c.target.y += (ground - c.target.y) * k;
+      const dist0 = Math.hypot(ox, oy, oz) || goal.distance;
+      const elev0 = Math.asin(clamp(oy / dist0, -1, 1));
+      const dist = dist0 + (goal.distance - dist0) * k;
+      const elev = elev0 + (goal.elevation - elev0) * k;
+      const az = Math.atan2(ox, oz);
+      const horiz = Math.cos(elev) * dist;
+      camera.position.set(c.target.x + Math.sin(az) * horiz, c.target.y + Math.sin(elev) * dist, c.target.z + Math.cos(az) * horiz);
+      if (Math.hypot(goal.x - c.target.x, goal.z - c.target.z) < 1 && Math.abs(dist - goal.distance) < 3) flight.current = null;
+    } else {
       camera.position.x += dx;
       camera.position.z += dz;
+      if (goal && Math.hypot(goal.x - c.target.x, goal.z - c.target.z) < 0.5) flight.current = null;
     }
 
     const ground = terrain.heightAt(camera.position.x, camera.position.z) + MIN_CAMERA_CLEARANCE;

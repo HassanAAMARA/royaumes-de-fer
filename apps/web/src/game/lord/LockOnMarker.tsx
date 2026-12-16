@@ -119,7 +119,8 @@ function getLabelTexture(title: string, subtitle: string) {
 
 /**
  * Vue Incarnée : verrouillage de la cible la plus pertinente devant le Seigneur
- * (Tab : cible suivante, F : charger). Le repère et le nom gardent une taille constante à l'écran.
+ * (Tab : cible suivante ; F, la charge éclair, est dans `LordCombatControls`).
+ * Le repère et le nom gardent une taille constante à l'écran.
  */
 export function LockOnMarker() {
   const get = useThree((s) => s.get);
@@ -141,9 +142,6 @@ export function LockOnMarker() {
         if (lockOn.charging) sendCharge(next);
         Object.assign(lockOn, { targetId: next, manual: true });
         scan.current.at = 0;
-      } else if (event.code === "KeyF" && lockOn.targetId) {
-        Object.assign(lockOn, { charging: true, manual: true });
-        sendCharge(lockOn.targetId);
       }
     };
     window.addEventListener("keydown", onKeyDown);

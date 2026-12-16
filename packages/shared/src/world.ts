@@ -1,3 +1,4 @@
+import { HERO_ACTIONS, type HeroActionId, type HeroPose, type StrikeKind } from "./combat";
 import { ARMY_ROLES, type ArmyRole } from "./escort";
 import { BONUS_OPTIONS, PRESET_HOUSES, SEAT_IDS, SIGIL_IDS, type House, type SeatId } from "./houses";
 import {
@@ -61,6 +62,15 @@ export interface Hero {
   generation: number;
   /** Cible frappée au dernier tick : id de régiment, « hero:<id> » ou « castle:<siège> » ("" si aucune). */
   engagedId: string;
+  /** Endurance (0 à STAMINA_MAX) : esquives, frappes lourdes et coups parés. */
+  stamina: number;
+  /** Posture de combat en cours (frappe, esquive, garde…), "" si libre. */
+  pose: HeroPose;
+  /** Incrémenté à chaque nouvelle posture : le client rejoue l'animation même si elle se répète. */
+  poseSeq: number;
+  guarding: boolean;
+  /** Prochaine esquive possible (temps de jeu). */
+  dodgeReadyAtMs: number;
 }
 
 export interface Castle {
@@ -139,7 +149,23 @@ export type Command =
   | { type: "callEscort" }
   /** Renvoie toute la suite défendre le château. */
   | { type: "dismissEscort" }
+  /**
+   * Vue incarnée : frappe légère, lourde, exécution, esquive, garde ou charge éclair.
+   * (dx, dz) : direction visée ou d'esquive ; targetId : cible verrouillée.
+   */
+  | { type: "heroAction"; action: HeroActionId; targetId: string; dx: number; dz: number }
   | { type: "councilChoice"; councilId: string; choice: 0 | 1 };
+
+/** Cible touchée par une frappe du Seigneur : régiment ou « hero:<id> ». */
+export interface StrikeHit {
+  id: string;
+  x: number;
+  z: number;
+  damage: number;
+  crit: boolean;
+  /** Coup encaissé en garde (dégâts réduits). */
+  blocked: boolean;
+}
 
 export type NoticeTone = "info" | "success" | "error";
 
@@ -158,7 +184,10 @@ export type WorldEvent =
   | { type: "heirRestored"; lordId: string; castleId: SeatId }
   | { type: "offensive"; attackerId: string; targetLordId: string }
   | { type: "crowned"; lordId: string }
-  | { type: "heroFallen"; lordId: string; killerId: string | null; fallenName: string; heirName: string; respawnInMs: number };
+  | { type: "heroFallen"; lordId: string; killerId: string | null; fallenName: string; heirName: string; respawnInMs: number }
+  | { type: "heroStrike"; heroId: string; strike: StrikeKind; x: number; z: number; heading: number; hits: StrikeHit[] }
+  /** Parade parfaite : `attackerId` (régiment ou « hero:<id> ») est étourdi. */
+  | { type: "heroParry"; heroId: string; attackerId: string; x: number; z: number; stunMs: number };
 
 export function castlesOf(castles: Record<string, Castle>, lordId: string): Castle[] {
   return SEAT_IDS.map((id) => castles[id]).filter((c): c is Castle => c?.ownerId === lordId);
@@ -251,6 +280,22 @@ export function parseCommand(input: unknown): Command | null {
       return { type: "callEscort" };
     case "dismissEscort":
       return { type: "dismissEscort" };
+    case "heroAction": {
+      if (!HERO_ACTIONS.includes(input.action as HeroActionId)) return null;
+      const targetId = input.targetId ?? "";
+      if (typeof targetId !== "string" || targetId.length > 64) return null;
+      const dx = input.dx ?? 0;
+      const dz = input.dz ?? 0;
+      if (!isFiniteNumber(dx) || !isFiniteNumber(dz)) return null;
+      const length = Math.hypot(dx, dz);
+      return {
+        type: "heroAction",
+        action: input.action as HeroActionId,
+        targetId,
+        dx: length < 1e-3 ? 0 : dx / length,
+        dz: length < 1e-3 ? 0 : dz / length,
+      };
+    }
     case "councilChoice":
       return isId(input.councilId) && (input.choice === 0 || input.choice === 1)
         ? { type: "councilChoice", councilId: input.councilId, choice: input.choice }

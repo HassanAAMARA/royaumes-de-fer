@@ -20,9 +20,12 @@ export function orderHeroTo(x: number, z: number) {
   store.send({ type: "heroMove", x: tx, z: tz });
 }
 
+/** Vue Incarnée : les clics servent au combat (frappe, garde), plus aux ordres de marche du Seigneur. */
+const embodiedCombat = () => useWorldStore.getState().cameraMode === "embodied";
+
 /** Ordonne au régiment (ou au Seigneur) sélectionné de marcher vers (x, z). Le serveur recalcule et valide le trajet. */
 export function orderSelectedArmyTo(x: number, z: number) {
-  if (useWorldStore.getState().heroSelected) return orderHeroTo(x, z);
+  if (useWorldStore.getState().heroSelected) return embodiedCombat() ? undefined : orderHeroTo(x, z);
   const current = selected();
   if (!current) return;
   const { store, army } = current;
@@ -43,6 +46,7 @@ export function orderSelectedArmyTo(x: number, z: number) {
 export function orderSelectedArmyToCastle(castleId: SeatId, x: number, z: number) {
   const state = useWorldStore.getState();
   if (state.heroSelected) {
+    if (embodiedCombat()) return true;
     // Château ennemi : le Seigneur monte à l'assaut et sa suite assiège avec lui.
     const owner = state.snapshot?.castles[castleId]?.ownerId;
     if (owner && owner !== state.playerId && !isAlly(owner)) state.send({ type: "heroCharge", targetId: castleTargetId(castleId) });
@@ -67,7 +71,7 @@ export function orderSelectedArmyToChase(targetArmyId: string) {
   const store = useWorldStore.getState();
   if (store.heroSelected) {
     const target = store.snapshot?.armies[targetArmyId];
-    if (!target) return;
+    if (!target || embodiedCombat()) return;
     // Régiment ennemi : charge (la suite attaque la même cible) ; régiment ami : simple marche.
     if (target.ownerId === store.playerId || isAlly(target.ownerId)) orderHeroTo(target.x, target.z);
     else store.send({ type: "heroCharge", targetId: targetArmyId });

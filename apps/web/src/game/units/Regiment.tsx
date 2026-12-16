@@ -3,11 +3,12 @@
 import { type House, UNITS, type UnitType } from "@realms/shared";
 import { Billboard } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
-import { type RefObject, useEffect, useMemo, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { getSharedBannerTexture } from "@/heraldry/bannerTexture";
 import { useWorldStore } from "@/stores/worldStore";
 import { SEA_LEVEL } from "../config/world";
+import { onCombatEvent } from "../lord/combatFeel";
 import { terrain } from "../world/heightmap";
 import { createClickGesture, LEFT_BUTTON, RIGHT_BUTTON } from "./clickGesture";
 import { FIGURE_SCALE, formationRadius, GAIT_FREQUENCY, getFormation } from "./formation";
@@ -23,8 +24,18 @@ const BAR_WIDTH = 5;
 const BAR_HIDE_DISTANCE = 22;
 const POLE_HEIGHT = 5.5;
 
+/** Réaction à un coup du Seigneur : recul de la formation et éclair sur les armures. */
+const RECOIL_MS = 260;
+const RECOIL_DISTANCE = 0.7;
+const FLASH_MS = 220;
+const FLASH_WHITE_MS = 60;
+const FLASH_WHITE = new THREE.Color(2.6, 2.6, 2.6);
+const FLASH_RED = new THREE.Color(2.4, 0.55, 0.4);
+const FLASH_CRIT = new THREE.Color(2.6, 1.9, 0.6);
+
 const dummy = new THREE.Object3D();
 const white = new THREE.Color("#ffffff");
+const flashColor = new THREE.Color();
 
 const groundAt = (x: number, z: number) => Math.max(terrain.heightAt(x, z), SEA_LEVEL - 0.4);
 
@@ -61,7 +72,9 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
   const primary = useRef<THREE.InstancedMesh>(null);
   const secondary = useRef<THREE.InstancedMesh>(null);
   const neutral = useRef<THREE.InstancedMesh>(null);
-  const motion = useRef({ ready: false, x: 0, z: 0, heading: 0, drawnCount: -1, gait: 0 });
+  const motion = useRef({ ready: false, x: 0, z: 0, heading: 0, drawnCount: -1, gait: 0, flashed: false });
+  /** Dernier coup du Seigneur encaissé : éclair sur l'armure et recul (direction normalisée). */
+  const impact = useRef({ at: -Infinity, crit: false, dx: 0, dz: 0 });
 
   const kit = getUnitKit()[unit];
   const slots = getFormation(unit);
@@ -72,11 +85,32 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
   const gaitMaterial = useMemo(() => createNeutralMaterial(), []);
   useEffect(() => () => gaitMaterial.material.dispose(), [gaitMaterial]);
 
+  // Couleur par soldat présente dès le premier rendu : l'éclair d'impact ne change jamais de shader.
+  useLayoutEffect(() => {
+    for (const mesh of [primary.current, secondary.current, neutral.current]) {
+      if (mesh && !mesh.instanceColor) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(size * 3).fill(1), 3);
+    }
+  }, [size]);
+
+  useEffect(
+    () =>
+      onCombatEvent((event) => {
+        if (event.type !== "heroStrike") return;
+        const hit = event.hits.find((h) => h.id === armyId);
+        if (!hit) return;
+        const dx = hit.x - event.x;
+        const dz = hit.z - event.z;
+        const length = Math.hypot(dx, dz) || 1;
+        impact.current = { at: performance.now(), crit: hit.crit, dx: dx / length, dz: dz / length };
+      }),
+    [armyId],
+  );
+
   const gesture = useMemo(
     () =>
       createClickGesture((_, button) => {
         const store = useWorldStore.getState();
-        if (button === LEFT_BUTTON && relation === "own") store.selectArmy(armyId);
+        if (button === LEFT_BUTTON && relation === "own" && store.cameraMode !== "embodied") store.selectArmy(armyId);
         if (button === RIGHT_BUTTON && (store.heroSelected || (store.selectedArmyId && store.selectedArmyId !== armyId))) orderSelectedArmyToChase(armyId);
       }),
     [armyId, relation],
@@ -100,7 +134,9 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
     m.heading += shortestAngle(m.heading, army.heading) * Math.min(1, delta * HEADING_SMOOTHING);
 
     const groundY = groundAt(m.x, m.z);
-    g.position.set(m.x, groundY, m.z);
+    const since = performance.now() - impact.current.at;
+    const recoil = since < RECOIL_MS ? Math.sin((Math.PI * since) / RECOIL_MS) * RECOIL_DISTANCE : 0;
+    g.position.set(m.x + impact.current.dx * recoil, groundY, m.z + impact.current.dz * recoil);
     b.rotation.y = m.heading;
 
     const t = clock.elapsedTime;
@@ -146,6 +182,19 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
         mesh.computeBoundingSphere();
       }
       m.drawnCount = count;
+    }
+
+    // Éclair sur l'armure : blanc à l'impact, puis rouge (or pour un coup critique), qui s'éteint.
+    const flash = since < FLASH_MS ? 1 - since / FLASH_MS : 0;
+    if (flash > 0 || m.flashed) {
+      const target = impact.current.crit ? FLASH_CRIT : since < FLASH_WHITE_MS ? FLASH_WHITE : FLASH_RED;
+      flashColor.copy(white).lerp(target, flash);
+      for (const mesh of [primary.current, secondary.current, neutral.current]) {
+        if (!mesh?.instanceColor) continue;
+        for (let i = 0; i < count; i++) mesh.setColorAt(i, flashColor);
+        mesh.instanceColor.needsUpdate = true;
+      }
+      m.flashed = flash > 0;
     }
 
     if (flag.current) flag.current.rotation.y = Math.sin(t * 2 + phase) * 0.25;

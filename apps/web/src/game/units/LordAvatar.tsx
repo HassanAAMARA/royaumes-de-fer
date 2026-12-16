@@ -1,9 +1,9 @@
 "use client";
 
-import { HERO_RESPAWN_MS, heroDisplayName, LORD_AURA_RADIUS, type House } from "@realms/shared";
+import { HERO_RESPAWN_MS, heroDisplayName, heroTargetId, LORD_AURA_RADIUS, type House } from "@realms/shared";
 import { Billboard } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
-import { Suspense, useEffect, useMemo, useRef } from "react";
+import { type RefObject, Suspense, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { useShallow } from "zustand/react/shallow";
 import { useWorldStore } from "@/stores/worldStore";
@@ -12,7 +12,8 @@ import { heroControl } from "../lord/heroControl";
 import { getRadialGlowTexture } from "../textures/procedural";
 import { terrain } from "../world/heightmap";
 import { createClickGesture, LEFT_BUTTON, RIGHT_BUTTON } from "./clickGesture";
-import { LordModel, preloadLordModel } from "./LordModel";
+import { type LordMotion, LordModel, preloadLordModel } from "./LordModel";
+import { preloadWarrokModel, WarrokModel } from "./WarrokModel";
 import { orderSelectedArmyTo } from "./orders";
 import { RELATION_COLORS, relationTo } from "./relations";
 
@@ -31,6 +32,7 @@ const groundAt = (x: number, z: number) => Math.max(terrain.heightAt(x, z), SEA_
 const shortestAngle = (from: number, to: number) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
 
 preloadLordModel();
+preloadWarrokModel();
 
 export function LordAvatars() {
   const ids = useWorldStore(useShallow((s) => (s.snapshot ? Object.keys(s.snapshot.heroes) : [])));
@@ -49,19 +51,20 @@ export function LordAvatar({ heroId }: { heroId: string }) {
   const alive = useWorldStore((s) => s.snapshot?.heroes[heroId]?.alive ?? false);
   const generation = useWorldStore((s) => s.snapshot?.heroes[heroId]?.generation ?? 1);
   const house = useWorldStore((s) => (ownerId ? s.snapshot?.lords[ownerId]?.house : undefined));
+  const kind = useWorldStore((s) => (ownerId ? s.snapshot?.lords[ownerId]?.kind : undefined));
   // Le Seigneur tombé reste quelques secondes étendu sur le champ de bataille.
   const lying = useWorldStore((s) => {
     const hero = s.snapshot?.heroes[heroId];
     return !!hero && !hero.alive && s.snapshot !== null && s.snapshot.gameTimeMs < hero.respawnAtMs - HERO_RESPAWN_MS + CORPSE_LINGER_MS;
   });
   if (!ownerId || !house) return null;
-  if (!alive) return lying ? <FallenLord heroId={heroId} house={house} /> : null;
+  if (!alive) return lying ? <FallenLord heroId={heroId} house={house} kind={kind} /> : null;
   // Un héritier est un nouveau personnage : on repart d'une animation neuve.
-  return <LordFigure key={generation} heroId={heroId} ownerId={ownerId} house={house} generation={generation} />;
+  return <LordFigure key={generation} heroId={heroId} ownerId={ownerId} house={house} generation={generation} kind={kind} />;
 }
 
 /** Le corps du Seigneur tombé : sa mort se joue une fois, sur place. */
-function FallenLord({ heroId, house }: { heroId: string; house: House }) {
+function FallenLord({ heroId, house, kind }: { heroId: string; house: House; kind: "player" | "ai" | undefined }) {
   const x = useWorldStore((s) => s.snapshot?.heroes[heroId]?.x ?? 0);
   const z = useWorldStore((s) => s.snapshot?.heroes[heroId]?.z ?? 0);
   const heading = useWorldStore((s) => s.snapshot?.heroes[heroId]?.heading ?? 0);
@@ -70,11 +73,16 @@ function FallenLord({ heroId, house }: { heroId: string; house: House }) {
     <group position={[x, groundAt(x, z), z]}>
       <group rotation-y={heading}>
         <Suspense fallback={null}>
-          <LordModel heroId={heroId} house={house} motion={motion} dying />
+          <HeroBody heroId={heroId} house={house} motion={motion} kind={kind} dying />
         </Suspense>
       </group>
     </group>
   );
+}
+
+function HeroBody({ heroId, house, motion, kind, dying = false }: { heroId: string; house: House; motion: RefObject<LordMotion>; kind: "player" | "ai" | undefined; dying?: boolean }) {
+  if (kind === "ai") return <WarrokModel heroId={heroId} motion={motion} dying={dying} />;
+  return <LordModel heroId={heroId} house={house} motion={motion} dying={dying} />;
 }
 
 interface LordFigureProps {
@@ -82,6 +90,7 @@ interface LordFigureProps {
   ownerId: string;
   house: House;
   generation: number;
+  kind: "player" | "ai" | undefined;
 }
 
 function createAuraGeometry() {
@@ -90,7 +99,7 @@ function createAuraGeometry() {
   return geometry;
 }
 
-function LordFigure({ heroId, ownerId, house, generation }: LordFigureProps) {
+function LordFigure({ heroId, ownerId, house, generation, kind }: LordFigureProps) {
   const relation = useWorldStore((s) => relationTo(s, ownerId));
   const selected = useWorldStore((s) => s.heroSelected && s.playerId === ownerId);
   const embodiedSelf = useWorldStore((s) => s.cameraMode === "embodied" && s.playerId === ownerId);
@@ -116,7 +125,10 @@ function LordFigure({ heroId, ownerId, house, generation }: LordFigureProps) {
         const store = useWorldStore.getState();
         const hero = store.snapshot?.heroes[heroId];
         if (button === LEFT_BUTTON && relation === "own") store.selectHero(true);
-        if (button === RIGHT_BUTTON && hero && store.selectedArmyId) orderSelectedArmyTo(hero.x, hero.z);
+        if (store.cameraMode === "embodied") return;
+        if (button === RIGHT_BUTTON && hero && relation === "enemy" && store.heroSelected) {
+          store.send({ type: "heroCharge", targetId: heroTargetId(hero.id) });
+        } else if (button === RIGHT_BUTTON && hero && store.selectedArmyId) orderSelectedArmyTo(hero.x, hero.z);
       }),
     [heroId, relation],
   );
@@ -198,7 +210,7 @@ function LordFigure({ heroId, ownerId, house, generation }: LordFigureProps) {
     >
       <group ref={body}>
         <Suspense fallback={null}>
-          <LordModel heroId={heroId} house={house} motion={motion} />
+          <HeroBody heroId={heroId} house={house} motion={motion} kind={kind} />
         </Suspense>
 
         {/* Volume de clic invisible. */}

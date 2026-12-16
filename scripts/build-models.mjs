@@ -32,15 +32,20 @@ const MODELS = [
     cloth: { ratio: 1.2, softness: 0.35 },
     clips: {
       idle: "Sword And Shield Idle",
-      run: "Unarmed Run Forward",
+      walk: "Sword And Shield Walk",
+      run: "Sword And Shield Run",
       attack: "Standing Melee Attack Downward",
+      stab: "Double Dagger Stab",
+      leap: "Great Sword Jump Attack",
       block: "Sword And Shield Block",
+      parry: "Standing Block React Large",
+      dodge: "Sword And Shield Jump",
       hit: "Head Hit",
       death: "Sword And Shield Death",
     },
   },
   {
-    // Pas encore placé dans le jeu : le modèle est prêt, avec ses cinq clips.
+    // Corps des Seigneurs IA.
     name: "warrok",
     model: "wildling/warrok.fbx",
     clips: {
@@ -56,6 +61,47 @@ const MODELS = [
 function convert(fbx, out) {
   execFileSync(FBX2GLTF, ["--binary", "--input", fbx, "--output", out], { stdio: "pipe" });
   return `${out}.glb`;
+}
+
+/** Avance du bassin avant correction : vitesse au sol du clip, utile si « In Place » n'était pas coché. */
+function rootTravel(animation) {
+  for (const channel of animation.listChannels()) {
+    if (channel.getTargetPath() !== "translation" || !/Hips$/.test(channel.getTargetNode()?.getName() ?? "")) continue;
+    const sampler = channel.getSampler();
+    const times = sampler.getInput().getArray();
+    const values = sampler.getOutput().getArray();
+    const last = times.length - 1;
+    const duration = times[last] - times[0];
+    if (duration <= 0) return null;
+    const dx = values[last * 3] - values[0];
+    const dz = values[last * 3 + 2] - values[2];
+    return { duration, speed: Math.hypot(dx, dz) / duration };
+  }
+  return null;
+}
+
+/**
+ * Instant où le bras droit tourne le plus vite : l'impact d'une frappe. Sert à caler la vitesse
+ * des clips d'attaque sur le temps d'armé de la simulation (voir LordModel.tsx).
+ */
+function swingPeak(animation) {
+  const channels = animation
+    .listChannels()
+    .filter((c) => c.getTargetPath() === "rotation" && /Right(Arm|ForeArm|Hand)$/.test(c.getTargetNode()?.getName() ?? ""));
+  if (channels.length === 0) return null;
+  const times = channels[0].getSampler().getInput().getArray();
+  let best = { time: 0, speed: 0 };
+  for (let i = 1; i < times.length; i++) {
+    let speed = 0;
+    for (const channel of channels) {
+      const q = channel.getSampler().getOutput().getArray();
+      if (q.length < (i + 1) * 4) continue;
+      const dot = Math.abs(q[i * 4] * q[i * 4 - 4] + q[i * 4 + 1] * q[i * 4 - 3] + q[i * 4 + 2] * q[i * 4 - 2] + q[i * 4 + 3] * q[i * 4 - 1]);
+      speed += (2 * Math.acos(Math.min(1, dot))) / (times[i] - times[i - 1]);
+    }
+    if (speed > best.speed) best = { time: (times[i] + times[i - 1]) / 2 - times[0], speed };
+  }
+  return { ...best, duration: times[times.length - 1] - times[0] };
 }
 
 /** Retire l'avance du bassin (Mixamo « In Place ») en gardant le balancement latéral et vertical. */
@@ -127,6 +173,10 @@ async function build(io, spec, work) {
         if (keep) channel.setTargetNode(target);
         else channel.dispose();
       }
+      const travel = rootTravel(merged);
+      if (travel) console.log(`  ${clipName}: ${travel.speed.toFixed(2)} m/s sur ${travel.duration.toFixed(2)} s`);
+      const swing = swingPeak(merged);
+      if (swing) console.log(`  ${clipName}: bras droit au plus vite à ${swing.time.toFixed(2)} s / ${swing.duration.toFixed(2)} s`);
       stripRootMotion(merged);
     }
     for (const s of animDoc.getRoot().listScenes()) map.get(s)?.dispose();

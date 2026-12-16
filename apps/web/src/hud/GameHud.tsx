@@ -2,6 +2,7 @@
 
 import { castlesOf, getProductionPerTick, getSeasonState, getUpkeepPerTick, UNIT_TYPES } from "@realms/shared";
 import { useEffect } from "react";
+import { focusMyCastle } from "@/game/camera/focusHome";
 import { toggleEscort } from "@/game/lord/escort";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { armiesOf, selectGameTime, selectMe, useWorldStore } from "@/stores/worldStore";
@@ -45,6 +46,8 @@ export function GameHud() {
       else if (event.code === "KeyH") toggleHud();
       else if (event.code === "KeyV") store.toggleCameraMode();
       else if (event.code === "KeyG") toggleEscort();
+      // En Vue Incarnée, C lève la garde (voir LordCombatControls) ; le bouton « Mon château » reste disponible.
+      else if (event.code === "KeyC" && !settings.helpOpen && store.cameraMode === "strategic") focusMyCastle();
       else if (store.cameraMode === "strategic") {
         if (event.key === "Escape") store.clearSelection();
         const unit = UNIT_TYPES[Number(event.key) - 1];
