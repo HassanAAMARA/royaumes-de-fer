@@ -32,10 +32,13 @@ export interface SoldierAssets {
 /** Capacité des attributs par instance (le plus gros régiment d'infanterie en compte 30). */
 const MAX_INSTANCES = 64;
 
-async function loadAssets(): Promise<SoldierAssets> {
+/** Soldats animés disponibles (un modèle cuit par arme). */
+export type SoldierKind = "infantry" | "archer";
+
+async function loadAssets(kind: SoldierKind): Promise<SoldierAssets> {
   const base = "/models/soldiers/";
-  const [metaResponse, binResponse] = await Promise.all([fetch(`${base}infantry.json`), fetch(`${base}infantry.bin`)]);
-  if (!metaResponse.ok || !binResponse.ok) throw new Error("Modèle de fantassin introuvable");
+  const [metaResponse, binResponse] = await Promise.all([fetch(`${base}${kind}.json`), fetch(`${base}${kind}.bin`)]);
+  if (!metaResponse.ok || !binResponse.ok) throw new Error(`Modèle « ${kind} » introuvable`);
   const meta = (await metaResponse.json()) as SoldierMeta;
   const buffer = await binResponse.arrayBuffer();
   const { layout, vertices, frames } = meta;
@@ -69,38 +72,39 @@ async function loadAssets(): Promise<SoldierAssets> {
   return { geometry, animation: texture, boundsMin: new THREE.Vector3(...meta.boundsMin), boundsSize: new THREE.Vector3(...meta.boundsSize), clipTable };
 }
 
-/* --------------------------- Chargement (singleton) --------------------------- */
+/* --------------------------- Chargement (singleton par modèle) --------------------------- */
 
-let assets: SoldierAssets | null = null;
-let loading: Promise<void> | null = null;
+const loaded = new Map<SoldierKind, SoldierAssets>();
+const loading = new Map<SoldierKind, Promise<void>>();
 const listeners = new Set<() => void>();
 
-function startLoading() {
-  loading ??= loadAssets()
-    .then((loaded) => {
-      assets = loaded;
-      for (const listener of listeners) listener();
-    })
-    .catch((error) => console.warn("Fantassins animés indisponibles, figurines simples conservées :", error));
-}
-
-function subscribe(listener: () => void) {
-  listeners.add(listener);
-  startLoading();
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-/** Modèle animé de l'infanterie, ou null tant qu'il charge (ou s'il est introuvable). */
-export function useSoldierAssets(): SoldierAssets | null {
-  return useSyncExternalStore(
-    subscribe,
-    () => assets,
-    () => null,
+function startLoading(kind: SoldierKind) {
+  if (loading.has(kind)) return;
+  loading.set(
+    kind,
+    loadAssets(kind)
+      .then((assets) => {
+        loaded.set(kind, assets);
+        for (const listener of listeners) listener();
+      })
+      .catch((error) => console.warn(`Soldats animés « ${kind} » indisponibles, figurines simples conservées :`, error)),
   );
 }
 
+/** Modèle animé d'une arme, ou null tant qu'il charge (ou s'il est introuvable). `kind` nul : rien à charger. */
+export function useSoldierAssets(kind: SoldierKind | null): SoldierAssets | null {
+  return useSyncExternalStore(
+    (listener) => {
+      listeners.add(listener);
+      if (kind) startLoading(kind);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    () => (kind ? (loaded.get(kind) ?? null) : null),
+    () => null,
+  );
+}
 /* --------------------------- Matériaux ---------------------------- */
 
 export interface SoldierUniforms {
@@ -241,4 +245,5 @@ export function createSoldierMaterials(assets: SoldierAssets, primary: string, s
     },
   };
 }
+
 

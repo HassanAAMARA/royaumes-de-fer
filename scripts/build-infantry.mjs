@@ -1,6 +1,7 @@
 ﻿// Prépare les fantassins : Chevalier animé de Quaternius (CC0) + casque, épée et bouclier du pack d'armes (CC0),
 // plus un tabard généré, le tout simplifié et dont les clips sont « cuits » en texture.
-// Usage : node scripts/build-infantry.mjs  (ou npm run soldiers)
+// Usage : node scripts/build-infantry.mjs [infantry|archer]  (npm run soldiers fabrique les deux)
+// Archers : même corps, capuche, arc, carquois ; le tir (arc levé, corde tendue, lâcher) est synthétisé par cinématique inverse sur le clip « Idle ».
 //
 // Sortie (apps/web/public/models/soldiers/) :
 //   infantry.json : métadonnées (sommets, clips, boîte de quantification)
@@ -29,26 +30,52 @@ const HELMET = process.env.HELMET ?? "Helmet2";
 const HELMET_DROP = Number(process.env.DROP ?? 0);
 const HELMET_SCALE = Number(process.env.HSCALE ?? 1.1);
 
-/** Clips cuits : l'indice sert de numéro de clip dans le shader (attaque = 3 ou 4, selon le soldat). */
-const CLIPS = [
-  { name: "idle", source: "HumanArmature|Idle_swordRight", fps: 10 },
-  { name: "walk", source: "HumanArmature|Walking", fps: 15 },
-  { name: "unused", source: "HumanArmature|Idle_swordRight", fps: 1, frames: 2 },
-  { name: "chop", source: "HumanArmature|Run_swordAttack", fps: 15 },
-  { name: "slice", source: "HumanArmature|swordAttackJump", fps: 15 },
-  { name: "block", source: "HumanArmature|Idle_swordLeft", fps: 4 },
-];
+/** Unité fabriquée : « infantry » (défaut) ou « archer » (node scripts/build-infantry.mjs archer). */
+const UNIT = process.argv[2] ?? "infantry";
+const ARCHER = UNIT === "archer";
+if (!["infantry", "archer"].includes(UNIT)) throw new Error(`Unité inconnue : ${UNIT}`);
+
+/**
+ * Clips cuits : l'indice sert de numéro de clip dans le shader (attaque = 3 ou 4, selon le soldat).
+ * `alias` : le clip réutilise les images d'un autre (aucun coût). `shoot` : l'animation de base est complétée par un arc tendu (cinématique inverse).
+ */
+const CLIPS = ARCHER
+  ? [
+      { name: "idle", source: "HumanArmature|Idle", fps: 10 },
+      { name: "walk", source: "HumanArmature|Walking", fps: 15 },
+      { name: "unused", source: "HumanArmature|Idle", fps: 1, frames: 2 },
+      { name: "shoot", source: "HumanArmature|Idle", fps: 12, shoot: true },
+      { name: "shoot2", alias: "shoot" },
+      { name: "flinch", alias: "idle" },
+    ]
+  : [
+      { name: "idle", source: "HumanArmature|Idle_swordRight", fps: 10 },
+      { name: "walk", source: "HumanArmature|Walking", fps: 15 },
+      { name: "unused", source: "HumanArmature|Idle_swordRight", fps: 1, frames: 2 },
+      { name: "chop", source: "HumanArmature|Run_swordAttack", fps: 15 },
+      { name: "slice", source: "HumanArmature|swordAttackJump", fps: 15 },
+      { name: "block", source: "HumanArmature|Idle_swordLeft", fps: 4 },
+    ];
 
 /** Budget de triangles par pièce après simplification. */
 /** (nombre de triangles visé ; absent = pièce conservée telle quelle). */
-const TRIANGLES = { helmet: 420, sword: 110, shield: 260 };
+const TRIANGLES = ARCHER ? { helmet: 160, bow: 170 } : { helmet: 420, sword: 110, shield: 260 };
+
+/** Bois de l'arc : l'arc repose à plat dans XZ (corde du côté +x) ; on le redresse (z -> haut, +x -> vers l'archer, soit -z). */
+const BOW_BASIS = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -1), new THREE.Vector3(-1, 0, 0), new THREE.Vector3(0, 1, 0)));
 
 /** Position de l'arrimage (monde, pose de liaison) : poignée dans la paume, orientation de la pièce. */
-const ATTACH = {
-  helmet: { file: `${HELMET}.glb`, node: HELMET, bone: "Head", at: () => new THREE.Vector3(0, 4.92 - HELMET_DROP, -0.08), rot: [0, Number(process.env.HROT ?? 0) * DEG, 0], scale: HELMET_SCALE, part: "helmet" },
-  sword: { file: "Sword.glb", node: "Sword", bone: "Palm.R", at: (b) => b.clone().add(new THREE.Vector3(0, -0.1, 0.05)), rot: [0, -35 * DEG, 0], scale: 0.62, part: "sword" },
-  shield: { file: "Shield_Heater.glb", node: "Shield_Heater", bone: "LowerArm.L", at: (b) => b.clone().add(new THREE.Vector3(0.38, -0.5, 0.05)), rot: [0, 0, 90 * DEG], scale: 0.9, part: "shield" },
-};
+const ATTACH = ARCHER
+  ? {
+      // Capuche de couleur de Maison : le bonnet simple convient à un archer.
+      helmet: { file: "Helmet1.glb", node: "Helmet", bone: "Head", at: () => new THREE.Vector3(0, 4.92, -0.08), rot: [0, 0, 0], scale: 0.96, skip: ["DarkGrey"], part: "helmet" },
+      bow: { file: "Bow_Wooden.glb", node: "Bow_Wooden", bone: "Palm.L", at: (b) => b.clone().add(new THREE.Vector3(0, 0.35, 0.02)), quat: BOW_BASIS, scale: 0.6, part: "bow" },
+    }
+  : {
+      helmet: { file: `${HELMET}.glb`, node: HELMET, bone: "Head", at: () => new THREE.Vector3(0, 4.92 - HELMET_DROP, -0.08), rot: [0, Number(process.env.HROT ?? 0) * DEG, 0], scale: HELMET_SCALE, part: "helmet" },
+      sword: { file: "Sword.glb", node: "Sword", bone: "Palm.R", at: (b) => b.clone().add(new THREE.Vector3(0, -0.1, 0.05)), rot: [0, -35 * DEG, 0], scale: 0.62, part: "sword" },
+      shield: { file: "Shield_Heater.glb", node: "Shield_Heater", bone: "LowerArm.L", at: (b) => b.clone().add(new THREE.Vector3(0.38, -0.5, 0.05)), rot: [0, 0, 90 * DEG], scale: 0.9, part: "shield" },
+    };
 
 const lin2srgb = (c) => (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055);
 const byte = (v) => Math.max(0, Math.min(255, Math.round(v * 255)));
@@ -58,8 +85,24 @@ function styleOf(part, material, factor, worldY) {
   const [r, g, b] = factor;
   if (part === "knight") {
     // Avant-bras nus -> cuir sombre ; visage conservé.
-    if (material === "Skin") return worldY < 3.6 ? { rgb: [0.02, 0.017, 0.015], mask: 0 } : { rgb: [0.085, 0.052, 0.036], mask: 0 };
+    if (ARCHER) {
+      // Archer : visage découvert, gants et gilet de cuir brun.
+      if (material === "Skin") return worldY < 3.6 ? { rgb: [0.04, 0.026, 0.017], mask: 0 } : { rgb: [0.3, 0.19, 0.115], mask: 0 };
+      if (material === "Armor") return { rgb: [0.05, 0.034, 0.022], mask: 0 };
+    }
+    if (material === "Skin") return worldY < 3.6 ? { rgb: [0.02, 0.017, 0.015], mask: 0 } : { rgb: [0.07, 0.074, 0.084], mask: 0 };
     if (material === "Armor") return { rgb: [0.034, 0.036, 0.042], mask: 0 };
+  }
+  if (part === "helmet" && ARCHER) return material === "Grey" ? { rgb: [0.55, 0.55, 0.55], mask: 1 } : { rgb: [0.045, 0.03, 0.02], mask: 0 };
+  if (part === "bow") {
+    if (material === "White") return { rgb: [0.5, 0.48, 0.42], mask: 0 };
+    return { rgb: [r * 0.9, g * 0.9, b * 0.9], mask: 0 };
+  }
+  if (part === "quiver") {
+    if (material === "Fletch") return { rgb: [0.9, 0.9, 0.9], mask: 2 };
+    if (material === "Shaft") return { rgb: [0.2, 0.12, 0.06], mask: 0 };
+    if (material === "Inside") return { rgb: [0.004, 0.003, 0.003], mask: 0 };
+    return { rgb: [0.05, 0.028, 0.014], mask: 0 };
   }
   if (part === "helmet") {
     if (material === "Grey") return { rgb: [0.075, 0.08, 0.09], mask: 0 };
@@ -109,7 +152,7 @@ function sampleChannel(sampler, t) {
 }
 
 /** Matrices monde de tous les nœuds à l'instant t du clip (ou au repos si clip nul). */
-function worldMatrices(animation, t) {
+function worldMatrices(animation, t, post = null) {
   const local = new Map();
   for (const n of allNodes) local.set(n, { t: n.getTranslation(), r: n.getRotation(), s: n.getScale() });
   if (animation) {
@@ -123,17 +166,26 @@ function worldMatrices(animation, t) {
       else if (p === "scale") local.get(target).s = value;
     }
   }
-  const world = new Map();
-  const resolve = (n) => {
-    if (world.has(n)) return world.get(n);
-    const l = local.get(n);
-    const m = new THREE.Matrix4().compose(new THREE.Vector3(...l.t), new THREE.Quaternion(...l.r), new THREE.Vector3(...l.s));
-    const parent = parentOf.get(n);
-    if (parent) m.premultiply(resolve(parent));
-    world.set(n, m);
-    return m;
+  let world = new Map();
+  const resolveAll = () => {
+    world = new Map();
+    const resolve = (n) => {
+      if (world.has(n)) return world.get(n);
+      const l = local.get(n);
+      const m = new THREE.Matrix4().compose(new THREE.Vector3(...l.t), new THREE.Quaternion(...l.r), new THREE.Vector3(...l.s));
+      const parent = parentOf.get(n);
+      if (parent) m.premultiply(resolve(parent));
+      world.set(n, m);
+      return m;
+    };
+    for (const n of allNodes) resolve(n);
   };
-  for (const n of allNodes) resolve(n);
+  resolveAll();
+  if (post) {
+    // Correction de pose (cinématique inverse) : `post` modifie les rotations locales à partir des matrices monde de la pose de base.
+    post(local, world);
+    resolveAll();
+  }
   return world;
 }
 
@@ -182,10 +234,10 @@ for (const [name, spec] of Object.entries(ATTACH)) {
   const scaleOfNode = doc.getRoot().listNodes().find((n) => n.getName() === spec.node).getScale()[0];
   const bone = boneNode(spec.bone);
   const boneWorld = restWorld.get(bone);
-  const place = new THREE.Matrix4().compose(spec.at(bonePos(spec.bone)), new THREE.Quaternion().setFromEuler(new THREE.Euler(...spec.rot)), new THREE.Vector3(spec.scale, spec.scale, spec.scale));
+  const place = new THREE.Matrix4().compose(spec.at(bonePos(spec.bone)), spec.quat ?? new THREE.Quaternion().setFromEuler(new THREE.Euler(...spec.rot)), new THREE.Vector3(spec.scale, spec.scale, spec.scale));
   const local = new THREE.Matrix4().copy(boneWorld).invert().multiply(place);
   const part = (parts[name] = { verts: [], tris: [] });
-  for (const prim of readNode(doc, spec.node, scaleOfNode)) {
+  for (const prim of readNode(doc, spec.node, scaleOfNode).filter((p) => !spec.skip?.includes(p.material))) {
     const base = part.verts.length;
     prim.positions.forEach((pos, i) => part.verts.push({ pos, nor: prim.normals[i], bone, local, material: prim.material, factor: prim.factor, part: spec.part }));
     for (const i of prim.indices) part.tris.push(base + i);
@@ -248,7 +300,7 @@ let tabardSilhouette = null;
     return p;
   });
   const top = 3.55;
-  const bottom = 1.15;
+  const bottom = ARCHER ? 1.7 : 1.15;
   const rows = 7;
   const half = 0.5;
   const cols = 4;
@@ -393,7 +445,7 @@ let tabardSilhouette = null;
 
 /* ---------------------------- Fente de visière ---------------------------- */
 
-{
+if (!ARCHER) {
   // Le casque est un dôme fermé : une bande sombre sur le devant (+z) figure la fente des yeux.
   const q = new THREE.Vector3();
   const nrm = new THREE.Vector3();
@@ -433,6 +485,107 @@ let tabardSilhouette = null;
     part.tris.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
   }
   console.log(`visière : rayon centre ${radiusAt(0, ye).toFixed(2)}`);
+}
+
+/* ---------------------------- Carquois généré ---------------------------- */
+
+if (ARCHER) {
+  // Carquois de cuir en biais dans le dos, flèches empennées à la couleur secondaire. Pièce rigide posée sur le torse.
+  const bone = boneNode("Torso");
+  const local = new THREE.Matrix4().copy(restWorld.get(bone)).invert();
+  const part = (parts.quiver = { verts: [], tris: [] });
+  const quiverBase = new THREE.Vector3(0.3, 2.55, -0.82);
+  const quiverTop = new THREE.Vector3(0.62, 4.1, -0.96);
+  const axis = quiverTop.clone().sub(quiverBase);
+  const length = axis.length();
+  axis.normalize();
+  const sideA = new THREE.Vector3(0, 0, 1).cross(axis).normalize();
+  const sideB = axis.clone().cross(sideA).normalize();
+
+  const push = (pos, nor, material, shade = 1) => {
+    part.verts.push({ pos: pos.clone(), nor: nor.clone().normalize(), bone, local, material, factor: [1, 1, 1, 1], part: "quiver", shade });
+    return part.verts.length - 1;
+  };
+  /** Triangle orienté vers `outward` (on inverse l'ordre au besoin). */
+  const tri = (a, b, c, outward) => {
+    const pa = part.verts[a].pos;
+    const normal = part.verts[b].pos.clone().sub(pa).cross(part.verts[c].pos.clone().sub(pa));
+    if (normal.dot(outward) >= 0) part.tris.push(a, b, c);
+    else part.tris.push(a, c, b);
+  };
+
+  // Tube : 8 pans, évasé vers l'ouverture.
+  const sides = 8;
+  const rBottom = 0.15;
+  const rTop = 0.22;
+  const ring = (t, r, material) =>
+    Array.from({ length: sides }, (_, s) => {
+      const angle = (s / sides) * Math.PI * 2;
+      const radial = sideA.clone().multiplyScalar(Math.cos(angle)).add(sideB.clone().multiplyScalar(Math.sin(angle)));
+      return { radial, index: push(quiverBase.clone().add(axis.clone().multiplyScalar(t * length)).add(radial.clone().multiplyScalar(r)), radial, material) };
+    });
+  const bottom = ring(0, rBottom, "Leather");
+  const top = ring(1, rTop, "Leather");
+  for (let s = 0; s < sides; s++) {
+    const n = (s + 1) % sides;
+    tri(bottom[s].index, top[s].index, bottom[n].index, bottom[s].radial);
+    tri(bottom[n].index, top[s].index, top[n].index, bottom[s].radial);
+  }
+  // Fond et intérieur sombre (vu de l'ouverture).
+  const floor = push(quiverBase, axis.clone().negate(), "Leather");
+  for (let s = 0; s < sides; s++) tri(floor, bottom[s].index, bottom[(s + 1) % sides].index, axis.clone().negate());
+  const inner = ring(0.97, rTop - 0.015, "Inside");
+  const innerCenter = push(quiverBase.clone().add(axis.clone().multiplyScalar(0.97 * length)), axis, "Inside");
+  for (let s = 0; s < sides; s++) tri(innerCenter, inner[s].index, inner[(s + 1) % sides].index, axis);
+  // Bague de cuir plus claire au bord de l'ouverture : donne du volume.
+  const rimTop = ring(1.0, rTop + 0.02, "Leather");
+  const rimLow = ring(0.9, rTop + 0.02, "Leather");
+  for (let s = 0; s < sides; s++) {
+    const n = (s + 1) % sides;
+    tri(rimLow[s].index, rimTop[s].index, rimLow[n].index, rimLow[s].radial);
+    tri(rimLow[n].index, rimTop[s].index, rimTop[n].index, rimLow[s].radial);
+  }
+
+  // Flèches : fût fin à quatre pans + deux plumes croisées.
+  const arrows = [
+    { offset: [0.07, 0.03], tilt: [0.1, 0.05], up: 1.05 },
+    { offset: [-0.06, 0.05], tilt: [-0.12, 0.02], up: 0.9 },
+    { offset: [0.0, -0.08], tilt: [0.02, -0.12], up: 1.2 },
+    { offset: [-0.09, -0.04], tilt: [-0.2, -0.08], up: 0.8 },
+  ];
+  for (const arrow of arrows) {
+    const mouth = quiverBase.clone().add(axis.clone().multiplyScalar(length)).add(sideA.clone().multiplyScalar(arrow.offset[0])).add(sideB.clone().multiplyScalar(arrow.offset[1]));
+    const direction = axis.clone().add(sideA.clone().multiplyScalar(arrow.tilt[0])).add(sideB.clone().multiplyScalar(arrow.tilt[1])).normalize();
+    const lowEnd = mouth.clone().add(direction.clone().multiplyScalar(-0.3));
+    const highEnd = mouth.clone().add(direction.clone().multiplyScalar(arrow.up));
+    const u1 = new THREE.Vector3(0, 0, 1).cross(direction).normalize();
+    const u2 = direction.clone().cross(u1).normalize();
+    const radius = 0.022;
+    const corners = [u1, u2, u1.clone().negate(), u2.clone().negate()];
+    const lowRing = corners.map((c) => push(lowEnd.clone().add(c.clone().multiplyScalar(radius)), c, "Shaft"));
+    const highRing = corners.map((c) => push(highEnd.clone().add(c.clone().multiplyScalar(radius)), c, "Shaft"));
+    for (let s = 0; s < 4; s++) {
+      const n = (s + 1) % 4;
+      tri(lowRing[s], highRing[s], lowRing[n], corners[s]);
+      tri(lowRing[n], highRing[s], highRing[n], corners[s]);
+    }
+    const cap = push(highEnd, direction, "Shaft");
+    for (let s = 0; s < 4; s++) tri(cap, highRing[s], highRing[(s + 1) % 4], direction);
+    // Plumes : deux plans croisés vers le haut de la flèche.
+    for (const blade of [u1, u2]) {
+      const feather = 0.4;
+      const wide = 0.07;
+      const a = push(highEnd.clone().add(blade.clone().multiplyScalar(wide)), blade.clone().cross(direction), "Fletch");
+      const b = push(highEnd.clone().add(direction.clone().multiplyScalar(-feather)).add(blade.clone().multiplyScalar(wide)), blade.clone().cross(direction), "Fletch");
+      const c = push(highEnd.clone().add(blade.clone().multiplyScalar(-wide)), blade.clone().cross(direction), "Fletch");
+      const d = push(highEnd.clone().add(direction.clone().multiplyScalar(-feather)).add(blade.clone().multiplyScalar(-wide)), blade.clone().cross(direction), "Fletch");
+      const facing = blade.clone().cross(direction);
+      tri(a, b, c, facing);
+      tri(c, b, d, facing);
+      tri(a, b, c, facing.clone().negate());
+      tri(c, b, d, facing.clone().negate());
+    }
+  }
 }
 
 /* ---------------------------- Soudure des sommets dupliqués ---------------------------- */
@@ -483,7 +636,8 @@ let maxY = -Infinity;
     }
   }
 }
-const SCALE = HEIGHT / (maxY - minY);
+// Les archers gardent l'échelle du fantassin (même corps), pas la hauteur de leur capuche.
+const SCALE = ARCHER ? 0.333 : HEIGHT / (maxY - minY);
 console.log(`Hauteur d'origine ${(maxY - minY).toFixed(2)} -> échelle ${SCALE.toFixed(3)}`);
 
 const verts = [];
@@ -531,7 +685,109 @@ const frames = [];
 const bounds = new THREE.Box3();
 const p = new THREE.Vector3();
 const n = new THREE.Vector3();
+/* ---------------------------- Tir à l'arc (cinématique inverse à deux os) ---------------------------- */
+
+const armChain = (side) => ({
+  upper: boneNode(`UpperArm.${side}`),
+  lower: boneNode(`LowerArm.${side}`),
+  palm: boneNode(`Palm.${side}`),
+});
+const bind = {};
+for (const side of ["L", "R"]) {
+  const chain = armChain(side);
+  const pos = (node) => new THREE.Vector3().setFromMatrixPosition(restWorld.get(node));
+  const rot = (node) => new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(restWorld.get(node)));
+  bind[side] = {
+    ...chain,
+    pU: pos(chain.upper),
+    pL: pos(chain.lower),
+    pP: pos(chain.palm),
+    qU: rot(chain.upper),
+    qL: rot(chain.lower),
+    qP: rot(chain.palm),
+  };
+  bind[side].l1 = bind[side].pU.distanceTo(bind[side].pL);
+  bind[side].l2 = bind[side].pL.distanceTo(bind[side].pP);
+}
+const smooth01 = (x) => {
+  const t = Math.min(1, Math.max(0, x));
+  return t * t * (3 - 2 * t);
+};
+const worldQuat = (m) => new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(m));
+const aim = (from, to) => new THREE.Quaternion().setFromUnitVectors(from.clone().normalize(), to.clone().normalize());
+
+/** Place le bras : le poignet vise `target`, le coude part vers `pole`. `palmWorld` impose l'orientation de la main (sinon elle suit l'avant-bras). */
+function solveArm(side, local, world, target, pole, palmWorld = null) {
+  const b = bind[side];
+  const pU = new THREE.Vector3().setFromMatrixPosition(world.get(b.upper));
+  const toTarget = target.clone().sub(pU);
+  const d = Math.min(toTarget.length(), (b.l1 + b.l2) * 0.995);
+  const dir = toTarget.normalize();
+  const a = (b.l1 * b.l1 - b.l2 * b.l2 + d * d) / (2 * d);
+  const h = Math.sqrt(Math.max(0, b.l1 * b.l1 - a * a));
+  const side2 = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+  const elbow = pU.clone().add(dir.clone().multiplyScalar(a)).add(side2.multiplyScalar(h));
+  const wrist = pU.clone().add(dir.clone().multiplyScalar(d));
+
+  const parentOfUpper = parentOf.get(b.upper);
+  const qParent = worldQuat(world.get(parentOfUpper));
+  const qUpper = aim(b.pL.clone().sub(b.pU), elbow.clone().sub(pU)).multiply(b.qU);
+  const qLower = aim(b.pP.clone().sub(b.pL), wrist.clone().sub(elbow)).multiply(b.qL);
+  const qPalm = palmWorld ?? qLower.clone();
+  const toLocal = (qWorld, qParentWorld) => qParentWorld.clone().invert().multiply(qWorld);
+  const set = (node, q) => (local.get(node).r = [q.x, q.y, q.z, q.w]);
+  set(b.upper, toLocal(qUpper, qParent));
+  set(b.lower, toLocal(qLower, qUpper));
+  set(b.palm, toLocal(qPalm, qLower));
+}
+
+/**
+ * Cycle de tir de 0 à 1 : lever l'arc, bander, tenir, lâcher, rabaisser. Le bras de l'arc reste tendu vers l'avant (+z),
+ * la main de corde va de l'arc jusqu'au menton ; la main de l'arc garde l'orientation de repos pour que l'arc reste vertical.
+ */
+function shootPose(u) {
+  return (local, world) => {
+    const shoulderL = new THREE.Vector3().setFromMatrixPosition(world.get(bind.L.upper));
+    const shoulderR = new THREE.Vector3().setFromMatrixPosition(world.get(bind.R.upper));
+    const restL = new THREE.Vector3().setFromMatrixPosition(world.get(bind.L.palm));
+    const restR = new THREE.Vector3().setFromMatrixPosition(world.get(bind.R.palm));
+    const reach = bind.L.l1 + bind.L.l2;
+    const aimL = new THREE.Vector3(shoulderL.x * 0.45, shoulderL.y - 0.05, shoulderL.z + reach * 0.96);
+    const nock = aimL.clone().add(new THREE.Vector3(-0.05, -0.05, -0.5));
+    const anchor = new THREE.Vector3(shoulderR.x * 0.45, shoulderR.y + 0.5, shoulderR.z + 0.75);
+    const release = anchor.clone().add(new THREE.Vector3(-0.55, 0.0, -0.45));
+    let l = 0; // 0 = repos, 1 = bras de l'arc levé
+    let pull = 0; // 0 = main de corde à l'encoche, 1 = au menton
+    let snap = 0;
+    if (u < 0.12) l = smooth01(u / 0.12);
+    else if (u < 0.82) l = 1;
+    else if (u < 0.84) l = 1;
+    else l = 1 - smooth01((u - 0.88) / 0.12);
+    if (u < 0.12) pull = 0;
+    else if (u < 0.62) pull = smooth01((u - 0.12) / 0.5);
+    else if (u < 0.8) pull = 1;
+    else if (u < 0.84) snap = (u - 0.8) / 0.04;
+    const stringHand = (() => {
+      if (u < 0.12) return restR.clone().lerp(nock, smooth01(u / 0.12));
+      if (u < 0.8) return nock.clone().lerp(anchor, pull);
+      if (u < 0.84) return anchor.clone().lerp(release, smooth01(snap));
+      if (u < 0.88) return release.clone();
+      return release.clone().lerp(restR, smooth01((u - 0.88) / 0.12));
+    })();
+    const bowHand = restL.clone().lerp(aimL, l);
+    // Léger recul de la main de l'arc au lâcher.
+    if (u >= 0.82 && u < 0.9) bowHand.z -= 0.12 * Math.sin(((u - 0.82) / 0.08) * Math.PI);
+    solveArm("L", local, world, bowHand, new THREE.Vector3(0.4, -1, 0), bind.L.qP);
+    solveArm("R", local, world, stringHand, new THREE.Vector3(-1, 0.15, -0.55));
+  };
+}
+
 for (const clip of CLIPS) {
+  if (clip.alias) {
+    const target = clipInfo.find((c) => c.name === clip.alias);
+    clipInfo.push({ ...target, name: clip.name });
+    continue;
+  }
   const animation = animations.find((a) => a.getName() === clip.source);
   if (!animation) throw new Error(`Clip introuvable : ${clip.source}`);
   let duration = 0;
@@ -539,7 +795,7 @@ for (const clip of CLIPS) {
   const count = clip.frames ?? Math.max(2, Math.round(duration * clip.fps));
   clipInfo.push({ name: clip.name, start: frames.length, frames: count, duration });
   for (let f = 0; f < count; f++) {
-    const world = worldMatrices(animation, (f / count) * duration);
+    const world = worldMatrices(animation, (f / count) * duration, clip.shoot ? shootPose(f / count) : null);
     const positions = new Float32Array(verts.length * 3);
     const normals = new Float32Array(verts.length * 3);
     verts.forEach((v, i) => {
@@ -619,9 +875,9 @@ for (const { key, data } of chunks) {
   offset += data.length;
 }
 mkdirSync(OUTPUT, { recursive: true });
-writeFileSync(path.join(OUTPUT, "infantry.bin"), Buffer.concat(pieces));
+writeFileSync(path.join(OUTPUT, `${UNIT}.bin`), Buffer.concat(pieces));
 writeFileSync(
-  path.join(OUTPUT, "infantry.json"),
+  path.join(OUTPUT, `${UNIT}.json`),
   JSON.stringify({
     vertices: verts.length,
     indices: indices.length,
@@ -633,7 +889,15 @@ writeFileSync(
     layout,
   }),
 );
-console.log(`Écrit infantry.bin (${(offset / 1024).toFixed(0)} Ko)`);
+console.log(`Écrit ${UNIT}.bin (${(offset / 1024).toFixed(0)} Ko)`);
+
+
+
+
+
+
+
+
 
 
 

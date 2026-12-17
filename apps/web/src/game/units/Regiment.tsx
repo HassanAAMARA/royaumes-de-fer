@@ -101,11 +101,11 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
   const gaitMaterial = useMemo(() => createNeutralMaterial(), []);
   useEffect(() => () => gaitMaterial.material.dispose(), [gaitMaterial]);
 
-  // Infanterie : soldats animés (clips cuits en texture) dès que le modèle est chargé, figurines simples d'ici là.
-  const soldierAssets = useSoldierAssets();
+  // Infanterie et archers : soldats animés (clips cuits en texture) dès que le modèle est chargé, figurines simples d'ici là.
+  const soldierAssets = useSoldierAssets(unit === "infantry" || unit === "archer" ? unit : null);
   const rig = useMemo(
-    () => (unit === "infantry" && soldierAssets ? createSoldierMaterials(soldierAssets, house.primaryColor, house.secondaryColor) : null),
-    [unit, soldierAssets, house.primaryColor, house.secondaryColor],
+    () => (soldierAssets ? createSoldierMaterials(soldierAssets, house.primaryColor, house.secondaryColor) : null),
+    [soldierAssets, house.primaryColor, house.secondaryColor],
   );
   useEffect(() => () => rig?.dispose(), [rig]);
 
@@ -360,4 +360,5 @@ function StrengthBar({ barRef, badgeRef, relation, height }: StrengthBarProps) {
     </Billboard>
   );
 }
+
 
