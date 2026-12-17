@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { type House, UNITS, type UnitType } from "@realms/shared";
 import { Billboard } from "@react-three/drei";
@@ -15,6 +15,7 @@ import { FIGURE_SCALE, formationRadius, GAIT_FREQUENCY, getFormation } from "./f
 import { orderSelectedArmyToChase } from "./orders";
 import { RELATION_COLORS, relationTo, type Relation } from "./relations";
 import { getRoleTexture } from "./roleBadge";
+import { createSoldierMaterials, SOLDIER_CLIP, setSoldierState, useSoldierAssets } from "./soldierKit";
 import { createNeutralMaterial, gaitUniformsOf, getHouseMaterial, getUnitKit } from "./unitKit";
 
 /** Vitesse de convergence vers la position synchronisée (patchs à 10 Hz). */
@@ -28,6 +29,9 @@ const POLE_HEIGHT = 5.5;
 const RECOIL_MS = 260;
 const RECOIL_DISTANCE = 0.7;
 const FLASH_MS = 220;
+/** Soldats animés : durée du clip « coup reçu » et fondu entre deux clips. */
+const BLOCK_MS = 420;
+const CLIP_BLEND_S = 0.3;
 const FLASH_WHITE_MS = 60;
 const FLASH_WHITE = new THREE.Color(2.6, 2.6, 2.6);
 const FLASH_RED = new THREE.Color(2.4, 0.55, 0.4);
@@ -72,7 +76,19 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
   const primary = useRef<THREE.InstancedMesh>(null);
   const secondary = useRef<THREE.InstancedMesh>(null);
   const neutral = useRef<THREE.InstancedMesh>(null);
-  const motion = useRef({ ready: false, x: 0, z: 0, heading: 0, drawnCount: -1, gait: 0, flashed: false });
+  const soldier = useRef<THREE.InstancedMesh>(null);
+  const motion = useRef({
+    ready: false,
+    x: 0,
+    z: 0,
+    heading: 0,
+    drawnCount: -1,
+    gait: 0,
+    flashed: false,
+    clip: SOLDIER_CLIP.idle as number,
+    previousClip: SOLDIER_CLIP.idle as number,
+    blend: 0,
+  });
   /** Dernier coup du Seigneur encaissé : éclair sur l'armure et recul (direction normalisée). */
   const impact = useRef({ at: -Infinity, crit: false, dx: 0, dz: 0 });
 
@@ -85,12 +101,21 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
   const gaitMaterial = useMemo(() => createNeutralMaterial(), []);
   useEffect(() => () => gaitMaterial.material.dispose(), [gaitMaterial]);
 
+  // Infanterie : soldats animés (clips cuits en texture) dès que le modèle est chargé, figurines simples d'ici là.
+  const soldierAssets = useSoldierAssets();
+  const rig = useMemo(
+    () => (unit === "infantry" && soldierAssets ? createSoldierMaterials(soldierAssets, house.primaryColor, house.secondaryColor) : null),
+    [unit, soldierAssets, house.primaryColor, house.secondaryColor],
+  );
+  useEffect(() => () => rig?.dispose(), [rig]);
+
   // Couleur par soldat présente dès le premier rendu : l'éclair d'impact ne change jamais de shader.
   useLayoutEffect(() => {
-    for (const mesh of [primary.current, secondary.current, neutral.current]) {
+    for (const mesh of [primary.current, secondary.current, neutral.current, soldier.current]) {
       if (mesh && !mesh.instanceColor) mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(size * 3).fill(1), 3);
     }
-  }, [size]);
+    motion.current.drawnCount = -1; // nouvelle instance de maillage : matrices à réécrire
+  }, [size, rig]);
 
   useEffect(
     () =>
@@ -151,6 +176,25 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
     }
     const count = Math.min(visibleCount, slots.length);
 
+    // Soldats animés : choix du clip (attente, marche, coup reçu, combat) et fondu entre deux clips.
+    if (rig) {
+      const target =
+        since < BLOCK_MS
+          ? SOLDIER_CLIP.block
+          : army.fighting
+            ? SOLDIER_CLIP.attack
+            : walking || settling
+              ? SOLDIER_CLIP.walk
+              : SOLDIER_CLIP.idle;
+      if (target !== m.clip) {
+        m.previousClip = m.clip;
+        m.clip = target;
+        m.blend = 1;
+      }
+      m.blend = Math.max(0, m.blend - delta / CLIP_BLEND_S);
+      setSoldierState(rig.uniforms, t, m.clip, m.previousClip, m.blend);
+    }
+
     if (m.gait > 0.01 || army.fighting || m.drawnCount !== count) {
       const cos = Math.cos(m.heading);
       const sin = Math.sin(m.heading);
@@ -159,23 +203,30 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
         const [ox, oz] = slots[i];
         const wx = m.x + ox * cos + oz * sin;
         const wz = m.z - ox * sin + oz * cos;
-        // Même phase que le balancement des jambes dans le vertex shader (gl_InstanceID × 1,93).
-        const stride = Math.sin(t * freq + i * 1.93);
-        const bob = Math.abs(stride) * m.gait * (mounted ? 0.16 : 0.06) * FIGURE_SCALE;
-        const lunge = army.fighting ? Math.max(0, Math.sin(t * 7 + i * 2.3)) * (mounted ? 0.6 : 0.35) * FIGURE_SCALE : 0;
-        dummy.position.set(ox, groundAt(wx, wz) - groundY + bob, oz + lunge);
-        dummy.rotation.set(
-          mounted ? stride * 0.07 * m.gait : 0,
-          ((i * 0.37) % 0.3) - 0.15,
-          mounted ? 0 : stride * 0.05 * m.gait,
-        );
+        if (rig) {
+          // L'animation cuite porte déjà le balancement : il ne reste que la position au sol et un léger désordre de cap.
+          dummy.position.set(ox, groundAt(wx, wz) - groundY, oz);
+          dummy.rotation.set(0, ((i * 0.37) % 0.3) - 0.15, 0);
+        } else {
+          // Même phase que le balancement des jambes dans le vertex shader (gl_InstanceID × 1,93).
+          const stride = Math.sin(t * freq + i * 1.93);
+          const bob = Math.abs(stride) * m.gait * (mounted ? 0.16 : 0.06) * FIGURE_SCALE;
+          const lunge = army.fighting ? Math.max(0, Math.sin(t * 7 + i * 2.3)) * (mounted ? 0.6 : 0.35) * FIGURE_SCALE : 0;
+          dummy.position.set(ox, groundAt(wx, wz) - groundY + bob, oz + lunge);
+          dummy.rotation.set(
+            mounted ? stride * 0.07 * m.gait : 0,
+            ((i * 0.37) % 0.3) - 0.15,
+            mounted ? 0 : stride * 0.05 * m.gait,
+          );
+        }
         dummy.scale.setScalar(FIGURE_SCALE);
         dummy.updateMatrix();
         primary.current?.setMatrixAt(i, dummy.matrix);
         secondary.current?.setMatrixAt(i, dummy.matrix);
         neutral.current?.setMatrixAt(i, dummy.matrix);
+        soldier.current?.setMatrixAt(i, dummy.matrix);
       }
-      for (const mesh of [primary.current, secondary.current, neutral.current]) {
+      for (const mesh of [primary.current, secondary.current, neutral.current, soldier.current]) {
         if (!mesh) continue;
         mesh.count = count;
         mesh.instanceMatrix.needsUpdate = true;
@@ -189,7 +240,7 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
     if (flash > 0 || m.flashed) {
       const target = impact.current.crit ? FLASH_CRIT : since < FLASH_WHITE_MS ? FLASH_WHITE : FLASH_RED;
       flashColor.copy(white).lerp(target, flash);
-      for (const mesh of [primary.current, secondary.current, neutral.current]) {
+      for (const mesh of [primary.current, secondary.current, neutral.current, soldier.current]) {
         if (!mesh?.instanceColor) continue;
         for (let i = 0; i < count; i++) mesh.setColorAt(i, flashColor);
         mesh.instanceColor.needsUpdate = true;
@@ -235,9 +286,21 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
       }}
     >
       <group ref={body}>
-        <instancedMesh ref={primary} args={[kit.primary, getHouseMaterial(house.primaryColor), size]} castShadow frustumCulled={false} />
-        <instancedMesh ref={secondary} args={[kit.secondary, getHouseMaterial(house.secondaryColor), size]} castShadow frustumCulled={false} />
-        <instancedMesh ref={neutral} args={[kit.neutral, gaitMaterial.material, size]} castShadow frustumCulled={false} />
+        {rig && soldierAssets ? (
+          <instancedMesh
+            ref={soldier}
+            args={[soldierAssets.geometry, rig.material, size]}
+            customDepthMaterial={rig.depth}
+            castShadow
+            frustumCulled={false}
+          />
+        ) : (
+          <>
+            <instancedMesh ref={primary} args={[kit.primary, getHouseMaterial(house.primaryColor), size]} castShadow frustumCulled={false} />
+            <instancedMesh ref={secondary} args={[kit.secondary, getHouseMaterial(house.secondaryColor), size]} castShadow frustumCulled={false} />
+            <instancedMesh ref={neutral} args={[kit.neutral, gaitMaterial.material, size]} castShadow frustumCulled={false} />
+          </>
+        )}
 
         {/* Étendard du régiment */}
         <mesh position={[0, POLE_HEIGHT / 2, rear]} castShadow>
@@ -297,3 +360,4 @@ function StrengthBar({ barRef, badgeRef, relation, height }: StrengthBarProps) {
     </Billboard>
   );
 }
+

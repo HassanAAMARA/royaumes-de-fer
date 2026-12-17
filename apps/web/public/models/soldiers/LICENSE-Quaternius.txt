@@ -1,0 +1,3 @@
+﻿Quaternius : Animated Knight Pack (Knight Character, Helmet1) et Modular Weapons Pack (Sword, Shield_Heater).
+https://quaternius.com - licence CC0 1.0 Universal (domaine public) : https://creativecommons.org/publicdomain/zero/1.0/
+Tabard genere par scripts/build-infantry.mjs. Le dossier contient une version simplifiee et animee (textures d'animation) de ces modeles.

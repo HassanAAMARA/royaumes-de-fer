@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit -p packages/shared && npm run typecheck -w server && tsc --noEmit -p apps/web",
     "lint": "npm run lint -w web",
     "models": "node scripts/build-models.mjs",
-    "trees": "node scripts/build-trees.mjs"
+    "trees": "node scripts/build-trees.mjs",
+    "soldiers": "node scripts/build-infantry.mjs"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",
@@ -27,3 +28,4 @@
     "sharp": "^0.35.6"
   }
 }
+
