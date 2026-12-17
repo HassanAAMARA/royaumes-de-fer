@@ -112,6 +112,24 @@ import {
 } from "../lord";
 import { clampToMap, rallyPoint, SEATS, seatFacing } from "../map";
 import { RESOURCE_IDS, STARTING_RESOURCES, TICK_MS } from "../resources";
+import {
+  MAP_EVENT_AI_MAX_DISTANCE,
+  MAP_EVENT_CASTLE_CLEARANCE,
+  MAP_EVENT_HOLD_MS,
+  MAP_EVENT_INTERVAL_MS,
+  MAP_EVENT_KINDS,
+  MAP_EVENT_LIFETIME_MS,
+  MAP_EVENT_RADIUS,
+  MAP_EVENT_SPAWN_RADIUS,
+  MAP_EVENTS,
+  SIEGE_DUEL_CASTLE_LOSS,
+  SIEGE_DUEL_COOLDOWN_MS,
+  SIEGE_DUEL_RADIUS,
+  VENDETTA_BONUS_GOLD,
+  VENDETTA_BONUS_INFLUENCE,
+  type VendettaCause,
+  type VendettaHow,
+} from "../scenarios";
 import { getSeasonState, riversFrozen, type Season } from "../seasons";
 import { getWorldTerrain } from "../terrain/heightmap";
 import { getNavGrid, type Point } from "../terrain/navigation";
@@ -128,6 +146,7 @@ import {
   type Command,
   type Hero,
   type Lord,
+  type MapEvent,
   type NoticeTone,
   type StrikeHit,
   type WorldEvent,
@@ -279,7 +298,7 @@ interface HeroDamageResult {
  * Exécutée par le serveur Colyseus (source de vérité) ou localement en mode solo.
  */
 export class WorldSim {
-  readonly state: WorldSnapshot = { gameTimeMs: 0, timeScale: 1, lords: {}, armies: {}, treaties: {}, castles: {}, heroes: {} };
+  readonly state: WorldSnapshot = { gameTimeMs: 0, timeScale: 1, lords: {}, armies: {}, treaties: {}, castles: {}, heroes: {}, mapEvents: {} };
   private events: WorldEvent[] = [];
   private nextId = 1;
   /** Trajets des régiments (clé : id du régiment) et des Seigneurs (clé : « hero:<id> »). */
@@ -312,12 +331,21 @@ export class WorldSim {
   private councilRandom: () => number;
   /** Choix des coups des Seigneurs IA, séparés eux aussi des décisions stratégiques. */
   private combatRandom: () => number;
+  /** Tirages des événements de carte, eux aussi isolés. */
+  private mapEventRandom: () => number;
+  /** Prochaine apparition d'un événement de carte (temps de jeu). */
+  private nextMapEventMs = MAP_EVENT_INTERVAL_MS;
+  /** Seigneur IA qui envoie un régiment vers l'événement qui vient d'apparaître ("" si aucun). */
+  private mapEventEnvoyId = "";
+  /** Fin du malus de duel de chaque château (clé : siège). */
+  private readonly duelBonusUntil = new Map<string, number>();
 
   constructor(private readonly options: WorldSimOptions = {}) {
     const seed = options.seed ?? 0x5eed;
     this.random = createRandom(seed);
     this.councilRandom = createRandom(seed ^ 0xc0c0a);
     this.combatRandom = createRandom(seed ^ 0xb10de);
+    this.mapEventRandom = createRandom(seed ^ 0xe7e47);
     for (const seatId of SEAT_IDS) {
       const lord = this.createAiLord(seatId);
       this.state.castles[seatId] = { id: seatId, ownerId: lord.id, hp: CASTLE_MAX_HP, maxHp: CASTLE_MAX_HP, besieged: false };
@@ -353,6 +381,8 @@ export class WorldSim {
       councilId: "",
       councilExpiresMs: 0,
       nextCouncilMs: this.state.gameTimeMs + this.councilInterval(),
+      swornEnemyId: "",
+      swornCastleId: "",
     };
     this.state.lords[playerId] = lord;
     Object.assign(castle, { ownerId: playerId, hp: castle.maxHp, besieged: false });
@@ -632,7 +662,7 @@ export class WorldSim {
   }
 
   /** Le Seigneur tombe : son Héritier reprendra l'épée après un temps de deuil. */
-  private heroFalls(hero: Hero, killerId: string | null) {
+  private heroFalls(hero: Hero, killerId: string | null, attackerId = "") {
     const lord = this.state.lords[hero.ownerId];
     if (!lord) return;
     const fallenName = heroDisplayName(lord.house.lord.name, hero.generation);
@@ -662,6 +692,12 @@ export class WorldSim {
       heirName: heroDisplayName(lord.house.lord.name, hero.generation),
       respawnInMs: HERO_RESPAWN_MS,
     });
+
+    if (killerId && killerId !== lord.id) {
+      this.swearVendetta(lord, killerId, "hero", "");
+      this.avengeVendetta(killerId, "duel", "", (sworn) => sworn.swornEnemyId === lord.id);
+      if (attackerId.startsWith("hero:")) this.siegeDuelWon(lord, killerId, hero.x, hero.z);
+    }
   }
 
   private reviveHeroes(now: number) {
@@ -996,7 +1032,7 @@ export class WorldSim {
     result.damage = damage;
     target.hp -= damage;
     if (react && damage >= 3 && !(c.strike && !c.strike.resolved) && !(c.move && c.move.untilMs > now)) this.setPose(target, "hit", HIT_REACT_MS);
-    if (target.hp <= 0) this.heroFalls(target, killerId);
+    if (target.hp <= 0) this.heroFalls(target, killerId, attackerId);
     return result;
   }
 
@@ -1702,6 +1738,7 @@ export class WorldSim {
     this.updateOrders();
     this.runGarrisons();
     this.resolveCombat(now);
+    this.runMapEvents(now);
     this.runAi(now);
   }
 
@@ -1992,6 +2029,10 @@ export class WorldSim {
       }
     }
 
+    const previousLord = this.state.lords[previousId];
+    if (previousLord && previousId !== conquerorId) this.swearVendetta(previousLord, conquerorId, "castle", castle.id);
+    this.avengeVendetta(conquerorId, "castle", castle.id, (sworn) => sworn.swornCastleId === castle.id);
+
     const conqueror = this.state.lords[conquerorId];
     if (conqueror?.exiled) {
       conqueror.exiled = false;
@@ -2009,6 +2050,7 @@ export class WorldSim {
 
   /** Dernier château perdu : l'IA disparaît, le joueur se relève en Héritier en exil. */
   private defeatLord(lord: Lord, killerId: string) {
+    this.avengeVendetta(killerId, "defeat", "", (sworn) => sworn.swornEnemyId === lord.id);
     if (lord.kind === "ai") {
       this.events.push({ type: "lordEliminated", lordId: lord.id, houseName: lord.house.name, killerId });
       this.removeLord(lord.id);
@@ -2105,6 +2147,203 @@ export class WorldSim {
     }
   }
 
+  /* --------------------------- Événements de carte --------------------------- */
+
+  private activeMapEvent(): MapEvent | undefined {
+    return Object.values(this.state.mapEvents)[0];
+  }
+
+  private runMapEvents(now: number) {
+    const active = this.activeMapEvent();
+    if (active) this.updateMapEvent(active, now);
+
+    if (now < this.nextMapEventMs) return;
+    while (this.nextMapEventMs <= now) this.nextMapEventMs += MAP_EVENT_INTERVAL_MS;
+    if (!this.activeMapEvent()) this.spawnMapEvent(now);
+  }
+
+  /** Terre ferme, atteignable à pied depuis un château, loin des remparts. */
+  private pickMapEventSite(): Point | null {
+    const nav = getNavGrid();
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const angle = this.mapEventRandom() * Math.PI * 2;
+      const distance = Math.sqrt(this.mapEventRandom()) * MAP_EVENT_SPAWN_RADIUS;
+      const x = Math.cos(angle) * distance;
+      const z = Math.sin(angle) * distance;
+      if (!nav.isPassable(x, z, false) || !this.hasClearance([x, z], MAP_EVENT_RADIUS * 0.5)) continue;
+
+      let nearest: SeatId = SEAT_IDS[0];
+      let nearestDistance = Infinity;
+      for (const id of SEAT_IDS) {
+        const d = Math.hypot(SEATS[id].x - x, SEATS[id].z - z);
+        if (d < nearestDistance) {
+          nearest = id;
+          nearestDistance = d;
+        }
+      }
+      if (nearestDistance < MAP_EVENT_CASTLE_CLEARANCE) continue;
+      const [fromX, fromZ] = rallyPoint(nearest, 0);
+      if (!nav.findPath([fromX, fromZ], [x, z], false)) continue;
+      return [x, z];
+    }
+    return null;
+  }
+
+  private spawnMapEvent(now: number) {
+    const site = this.pickMapEventSite();
+    if (!site) return;
+    const kind = MAP_EVENT_KINDS[Math.floor(this.mapEventRandom() * MAP_EVENT_KINDS.length)];
+    const spec = MAP_EVENTS[kind];
+    const event: MapEvent = {
+      id: `evt${this.nextId++}`,
+      kind,
+      x: site[0],
+      z: site[1],
+      radius: MAP_EVENT_RADIUS,
+      gold: spec.gold,
+      food: spec.food,
+      steel: spec.steel,
+      spawnedMs: now,
+      expiresMs: now + MAP_EVENT_LIFETIME_MS,
+      claimantId: "",
+      progressMs: 0,
+      contested: false,
+    };
+    this.state.mapEvents[event.id] = event;
+    this.events.push({ type: "mapEventSpawned", eventId: event.id, kind, x: event.x, z: event.z });
+    this.mapEventEnvoyId = this.pickEnvoy(event);
+  }
+
+  /** La Maison IA la plus proche, si elle peut se passer d'un régiment au repos sans laisser son château nu. */
+  private pickEnvoy(event: MapEvent): string {
+    let best = "";
+    let bestDistance = MAP_EVENT_AI_MAX_DISTANCE;
+    for (const lord of Object.values(this.state.lords)) {
+      if (lord.kind !== "ai" || this.idleArmies(lord.id).length < 2 || this.armiesOf(lord.id).length < 3) continue;
+      const anchor = lordAnchor(this.state, lord);
+      const d = Math.hypot(anchor.x - event.x, anchor.z - event.z);
+      if (d < bestDistance) {
+        best = lord.id;
+        bestDistance = d;
+      }
+    }
+    return best;
+  }
+
+  private idleArmies(lordId: string) {
+    return this.armiesOf(lordId).filter((a) => !a.moving && !a.siegeTargetId && !a.chaseTargetId && a.role === "garrison");
+  }
+
+  private sendEnvoy(lord: Lord) {
+    this.mapEventEnvoyId = "";
+    const event = this.activeMapEvent();
+    if (!event) return;
+    const idle = this.idleArmies(lord.id);
+    if (idle.length < 2) return;
+    idle.sort((a, b) => Math.hypot(a.x - event.x, a.z - event.z) - Math.hypot(b.x - event.x, b.z - event.z));
+    this.orderMove(idle[0], event.x, event.z, true);
+  }
+
+  /** Seigneurs présents dans la zone (régiment ou avatar), avec la distance de leur unité la plus proche du centre. */
+  private lordsInZone(event: MapEvent): Map<string, number> {
+    const present = new Map<string, number>();
+    const note = (lordId: string, x: number, z: number) => {
+      const d = Math.hypot(x - event.x, z - event.z);
+      if (d > event.radius) return;
+      present.set(lordId, Math.min(present.get(lordId) ?? Infinity, d));
+    };
+    for (const army of Object.values(this.state.armies)) note(army.ownerId, army.x, army.z);
+    for (const hero of Object.values(this.state.heroes)) if (hero.alive) note(hero.ownerId, hero.x, hero.z);
+    return present;
+  }
+
+  private updateMapEvent(event: MapEvent, now: number) {
+    if (now >= event.expiresMs) {
+      delete this.state.mapEvents[event.id];
+      this.events.push({ type: "mapEventExpired", eventId: event.id, kind: event.kind });
+      return;
+    }
+
+    const present = this.lordsInZone(event);
+    if (present.size === 0) {
+      Object.assign(event, { claimantId: "", progressMs: 0, contested: false });
+      return;
+    }
+    // Le premier arrivé garde la main tant qu'il est dans la zone ; s'il part, le plus proche du centre la prend.
+    if (!present.has(event.claimantId)) {
+      event.claimantId = [...present.entries()].sort((a, b) => a[1] - b[1])[0][0];
+      event.progressMs = 0;
+    }
+    event.contested = [...present.keys()].some((id) => id !== event.claimantId && this.areHostile(event.claimantId, id));
+    if (event.contested) return;
+
+    event.progressMs += TICK_MS;
+    if (event.progressMs < MAP_EVENT_HOLD_MS) return;
+
+    const winner = this.state.lords[event.claimantId];
+    delete this.state.mapEvents[event.id];
+    if (!winner) return;
+    winner.resources = addResources(winner.resources, { gold: event.gold, food: event.food, steel: event.steel, influence: 0 });
+    this.events.push({
+      type: "mapEventClaimed",
+      eventId: event.id,
+      kind: event.kind,
+      lordId: winner.id,
+      gold: event.gold,
+      food: event.food,
+      steel: event.steel,
+    });
+  }
+
+  /* ------------------------------- Vendetta ------------------------------- */
+
+  /** Le Seigneur d'un joueur est tombé ou un de ses châteaux est perdu : son meurtrier devient Ennemi Juré. */
+  private swearVendetta(victim: Lord, offenderId: string, cause: VendettaCause, castleId: SeatId | "") {
+    if (victim.kind !== "player" || offenderId === victim.id || !this.state.lords[offenderId]) return;
+    victim.swornEnemyId = offenderId;
+    victim.swornCastleId = castleId;
+    this.events.push({ type: "vendettaSworn", lordId: victim.id, enemyId: offenderId, cause, castleId });
+  }
+
+  /** Vengeance accomplie : bonus immédiat, la vendetta est close. `matches` dit si l'exploit correspond à la vendetta en cours. */
+  private avengeVendetta(lordId: string, how: VendettaHow, castleId: SeatId | "", matches: (lord: Lord) => boolean) {
+    const lord = this.state.lords[lordId];
+    if (!lord || lord.kind !== "player" || !lord.swornEnemyId || !matches(lord)) return;
+    const enemyId = lord.swornEnemyId;
+    lord.swornEnemyId = "";
+    lord.swornCastleId = "";
+    lord.resources = addResources(lord.resources, { gold: VENDETTA_BONUS_GOLD, food: 0, steel: 0, influence: VENDETTA_BONUS_INFLUENCE });
+    this.events.push({ type: "vendettaAvenged", lordId, enemyId, how, castleId });
+  }
+
+  /* ------------------------- Duel devant les portes ------------------------- */
+
+  /** Duel gagné à l'ombre des remparts du vaincu : la garnison perd courage (PV du château). */
+  private siegeDuelWon(loser: Lord, winnerId: string, x: number, z: number) {
+    const winner = this.state.lords[winnerId];
+    if (winner?.kind !== "player" || !this.areHostile(winnerId, loser.id)) return;
+
+    let target: Castle | null = null;
+    let nearest = SIEGE_DUEL_RADIUS;
+    for (const castle of castlesOf(this.state.castles, loser.id)) {
+      const d = Math.hypot(SEATS[castle.id].x - x, SEATS[castle.id].z - z);
+      if (d < nearest) {
+        target = castle;
+        nearest = d;
+      }
+    }
+    if (!target) return;
+    const now = this.state.gameTimeMs;
+    if ((this.duelBonusUntil.get(target.id) ?? 0) > now) return;
+
+    // Jamais en dessous de 1 PV : c'est la garnison qui perd courage, pas le château qui tombe tout seul.
+    const damage = Math.min(target.maxHp * SIEGE_DUEL_CASTLE_LOSS, Math.max(0, target.hp - 1));
+    if (damage <= 0) return;
+    target.hp -= damage;
+    this.duelBonusUntil.set(target.id, now + SIEGE_DUEL_COOLDOWN_MS);
+    this.events.push({ type: "siegeDuelWon", lordId: winnerId, loserId: loser.id, castleId: target.id, damage });
+  }
+
   /* ------------------------------ Seigneurs IA ------------------------------ */
 
   private runAi(now: number) {
@@ -2121,6 +2360,7 @@ export class WorldSim {
 
       this.defendCastles(lord);
       this.duelEnemyLord(lord);
+      if (lord.id === this.mapEventEnvoyId) this.sendEnvoy(lord);
 
       if (now >= brain.nextOffensiveMs) {
         const idle = this.armiesOf(lord.id).filter((a) => !a.moving && !a.siegeTargetId && !a.chaseTargetId);
@@ -2317,6 +2557,8 @@ export class WorldSim {
       councilId: "",
       councilExpiresMs: 0,
       nextCouncilMs: 0,
+      swornEnemyId: "",
+      swornCastleId: "",
     };
     this.state.lords[id] = lord;
     return lord;
@@ -2338,6 +2580,9 @@ export class WorldSim {
     this.recentDilemmas.delete(lordId);
     this.brains.delete(lordId);
     this.protectedUntil.delete(lordId);
+    for (const other of Object.values(this.state.lords)) {
+      if (other.swornEnemyId === lordId) Object.assign(other, { swornEnemyId: "", swornCastleId: "" });
+    }
     for (const army of this.armiesOf(lordId)) {
       delete this.state.armies[army.id];
       this.forgetArmy(army.id);

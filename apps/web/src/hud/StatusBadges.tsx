@@ -8,6 +8,8 @@ import {
   OATHBREAKER_RECRUIT_SURCHARGE,
   SEATS,
   UNREST_PRODUCTION_MALUS,
+  VENDETTA_BONUS_GOLD,
+  VENDETTA_BONUS_INFLUENCE,
   type Lord,
   type SeatId,
 } from "@realms/shared";
@@ -15,6 +17,7 @@ import type { ReactNode } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useWorldStore } from "@/stores/worldStore";
 import { formatDuration } from "./format";
+import { VendettaIcon } from "./VendettaIcon";
 
 const percent = (value: number) => `${Math.round(value * 100)} %`;
 
@@ -30,12 +33,16 @@ export function StatusBadges({ me, gameTimeMs }: { me: Lord; gameTimeMs: number 
     const hero = s.snapshot?.heroes[me.id];
     return hero && !hero.alive ? hero.respawnAtMs : 0;
   });
+  const enemyName = useWorldStore((s) => (me.swornEnemyId ? s.snapshot?.lords[me.swornEnemyId]?.house.name : undefined));
+  const enemyCastle = useWorldStore((s) =>
+    me.swornEnemyId ? Object.values(s.snapshot?.castles ?? {}).find((c) => c.ownerId === me.swornEnemyId)?.id : undefined,
+  );
   const frenzy = me.frenzyUntilMs - gameTimeMs;
   const oathbreaker = me.oathbreakerUntilMs - gameTimeMs;
   const unrest = me.unrestUntilMs - gameTimeMs;
   const fervor = me.fervorUntilMs - gameTimeMs;
   const mourning = heirIn - gameTimeMs;
-  if (frenzy <= 0 && oathbreaker <= 0 && unrest <= 0 && fervor <= 0 && mourning <= 0 && !me.starving && !me.exiled && besieged.length === 0) {
+  if (!enemyName && frenzy <= 0 && oathbreaker <= 0 && unrest <= 0 && fervor <= 0 && mourning <= 0 && !me.starving && !me.exiled && besieged.length === 0) {
     return null;
   }
 
@@ -60,6 +67,21 @@ export function StatusBadges({ me, gameTimeMs }: { me: Lord; gameTimeMs: number 
           SIÈGE · {SEATS[id].name}
         </Badge>
       ))}
+      {enemyName && (
+        <Badge
+          onClick={() => {
+            const seat = (me.swornCastleId || enemyCastle) as SeatId | undefined;
+            if (seat) focusCamera(SEATS[seat].x, SEATS[seat].z);
+          }}
+          className="flex items-center gap-1.5 border-red-500/80 bg-[linear-gradient(180deg,rgba(100,10,10,0.95),rgba(42,4,4,0.95))] text-red-100"
+          title={`Ennemi Juré : la Maison ${enemyName}. ${
+            me.swornCastleId ? `Reprenez ${SEATS[me.swornCastleId as SeatId].name}` : "Abattez son Seigneur"
+          } (ou anéantissez sa Maison) : +${VENDETTA_BONUS_GOLD} Or, +${VENDETTA_BONUS_INFLUENCE} Influence. Cliquez pour centrer la vue.`}
+        >
+          <VendettaIcon className="h-4 w-4 text-red-300" />
+          VENDETTA · {enemyName}
+        </Badge>
+      )}
       {frenzy > 0 && (
         <Badge
           className="border-orange-400/70 bg-[linear-gradient(180deg,rgba(120,40,10,0.95),rgba(60,18,6,0.95))] text-orange-100"

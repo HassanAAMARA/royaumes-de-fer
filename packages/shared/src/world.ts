@@ -12,6 +12,7 @@ import {
 } from "./lord";
 import { SEATS } from "./map";
 import type { ResourceAmounts } from "./resources";
+import type { MapEventKind, VendettaCause, VendettaHow } from "./scenarios";
 import { UNIT_TYPES, type UnitType } from "./units";
 
 export type LordKind = "player" | "ai";
@@ -40,6 +41,29 @@ export interface Lord {
   councilId: string;
   councilExpiresMs: number;
   nextCouncilMs: number;
+  /** Ennemi Juré : Maison qui a tué le Seigneur ou pris un château ("" si aucune). */
+  swornEnemyId: string;
+  /** Château perdu à l'origine de la vendetta ("" si elle vient d'un Seigneur tombé). */
+  swornCastleId: string;
+}
+
+/** Butin neutre posé sur la carte : le premier Seigneur qui tient la zone 15 s l'empoche. */
+export interface MapEvent {
+  id: string;
+  kind: MapEventKind;
+  x: number;
+  z: number;
+  radius: number;
+  gold: number;
+  food: number;
+  steel: number;
+  spawnedMs: number;
+  expiresMs: number;
+  /** Seigneur qui tient la zone ("" si personne). */
+  claimantId: string;
+  progressMs: number;
+  /** Un rival hostile est dans la zone : le compte est suspendu. */
+  contested: boolean;
 }
 
 /** Avatar du Seigneur d'un joueur sur la carte (id = id du joueur). */
@@ -125,6 +149,8 @@ export interface WorldSnapshot {
   treaties: Record<string, Treaty>;
   castles: Record<string, Castle>;
   heroes: Record<string, Hero>;
+  /** Événements de carte en cours (un seul à la fois). */
+  mapEvents: Record<string, MapEvent>;
 }
 
 export type Command =
@@ -187,7 +213,15 @@ export type WorldEvent =
   | { type: "heroFallen"; lordId: string; killerId: string | null; fallenName: string; heirName: string; respawnInMs: number }
   | { type: "heroStrike"; heroId: string; strike: StrikeKind; x: number; z: number; heading: number; hits: StrikeHit[] }
   /** Parade parfaite : `attackerId` (régiment ou « hero:<id> ») est étourdi. */
-  | { type: "heroParry"; heroId: string; attackerId: string; x: number; z: number; stunMs: number };
+  | { type: "heroParry"; heroId: string; attackerId: string; x: number; z: number; stunMs: number }
+  | { type: "mapEventSpawned"; eventId: string; kind: MapEventKind; x: number; z: number }
+  | { type: "mapEventClaimed"; eventId: string; kind: MapEventKind; lordId: string; gold: number; food: number; steel: number }
+  | { type: "mapEventExpired"; eventId: string; kind: MapEventKind }
+  /** `lordId` (un joueur) a désormais pour Ennemi Juré `enemyId`. */
+  | { type: "vendettaSworn"; lordId: string; enemyId: string; cause: VendettaCause; castleId: SeatId | "" }
+  | { type: "vendettaAvenged"; lordId: string; enemyId: string; how: VendettaHow; castleId: SeatId | "" }
+  /** Duel gagné devant les portes : la garnison du château de `loserId` perd `damage` PV. */
+  | { type: "siegeDuelWon"; lordId: string; loserId: string; castleId: SeatId; damage: number };
 
 export function castlesOf(castles: Record<string, Castle>, lordId: string): Castle[] {
   return SEAT_IDS.map((id) => castles[id]).filter((c): c is Castle => c?.ownerId === lordId);

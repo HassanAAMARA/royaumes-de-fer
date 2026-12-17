@@ -32,6 +32,14 @@ const CHAPTERS = [
     text: "Toutes les quelques minutes, votre Conseil vous soumet un dilemme. Chaque décision a un prix et une conséquence : ressources, ferveur des troupes ou colère du peuple.",
   },
   {
+    title: "Caravanes et trésors",
+    text: "Toutes les 4 minutes, une Caravane Royale ou un Trésor Contesté apparaît sur la carte (faisceau lumineux et carte d'annonce en haut : un clic centre la vue). Amenez-y un régiment ou votre Seigneur et tenez la zone 15 s : le butin d'Or, d'Acier et de Vivres est à vous. Un rival hostile dans la zone suspend le compte. Une Maison IA y envoie parfois un régiment.",
+  },
+  {
+    title: "Vendetta et duel aux portes",
+    text: "Quand une Maison tue votre Seigneur ou prend l'un de vos châteaux, elle devient votre Ennemi Juré (crâne rouge dans la Diplomatie et sur ses châteaux). L'abattre, reprendre le château perdu ou l'anéantir vous venge : +250 Or, +30 Influence. Et si votre Seigneur gagne un duel à l'épée devant les murs d'un château ennemi, sa garnison perd courage : −30 % de PV sur les remparts.",
+  },
+  {
     title: "L'hiver et l'exil",
     text: "L'hiver réduit les Vivres et gèle les rivières, qui deviennent franchissables. Si vous perdez votre dernier château, votre héritier survit dans un campement : reprenez un château pour rentrer dans la partie. Un Seigneur IA, lui, disparaît.",
   },

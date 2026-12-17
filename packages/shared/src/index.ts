@@ -8,6 +8,7 @@ export * from "./houses";
 export * from "./lord";
 export * from "./map";
 export * from "./resources";
+export * from "./scenarios";
 export * from "./seasons";
 export * from "./sim/heroMotion";
 export * from "./sim/WorldSim";

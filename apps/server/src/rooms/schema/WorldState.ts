@@ -31,6 +31,8 @@ export const LordState = schema(
     councilId: t.string(),
     councilExpiresMs: t.number(),
     nextCouncilMs: t.number(),
+    swornEnemyId: t.string(),
+    swornCastleId: t.string(),
   },
   "LordState",
 );
@@ -112,6 +114,26 @@ export const TreatyState = schema(
 );
 export type TreatyState = SchemaType<typeof TreatyState>;
 
+export const MapEventState = schema(
+  {
+    id: t.string(),
+    kind: t.string(),
+    x: t.number(),
+    z: t.number(),
+    radius: t.number(),
+    gold: t.number(),
+    food: t.number(),
+    steel: t.number(),
+    spawnedMs: t.number(),
+    expiresMs: t.number(),
+    claimantId: t.string(),
+    progressMs: t.number(),
+    contested: t.boolean(),
+  },
+  "MapEventState",
+);
+export type MapEventState = SchemaType<typeof MapEventState>;
+
 export const WorldState = schema(
   {
     gameTimeMs: t.number(),
@@ -121,6 +143,7 @@ export const WorldState = schema(
     treaties: t.map(TreatyState),
     castles: t.map(CastleState),
     heroes: t.map(HeroState),
+    mapEvents: t.map(MapEventState),
   },
   "WorldState",
 );

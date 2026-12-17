@@ -5,6 +5,7 @@ import { useMemo } from "react";
 import { useWorldStore } from "@/stores/worldStore";
 import { ExileCamps } from "../buildings/ExileCamp";
 import { SeatCastle } from "../buildings/SeatCastle";
+import { VendettaMarks } from "../buildings/VendettaMarks";
 import { StrategicCameraControls } from "../camera/StrategicCameraControls";
 import { ThirdPersonCamera } from "../camera/ThirdPersonCamera";
 import { CASTLE_SITES, getCastleSite } from "../config/world";
@@ -14,6 +15,7 @@ import { LockOnMarker } from "../lord/LockOnMarker";
 import { LordCombatControls } from "../lord/LordCombatControls";
 import { BattleEffects } from "../effects/BattleEffects";
 import { CombatEffects } from "../effects/CombatEffects";
+import { MapEventMarker } from "../effects/MapEventMarker";
 import { SeasonCycle } from "../effects/SeasonCycle";
 import { Snowfall } from "../effects/Snowfall";
 import { Armies } from "../units/Armies";
@@ -60,6 +62,8 @@ export function World({ seatId }: { seatId: SeatId }) {
         <SeatCastle key={site.id} site={site} index={i} />
       ))}
       <ExileCamps />
+      <VendettaMarks />
+      <MapEventMarker />
 
       <Armies />
       <LordAvatars />

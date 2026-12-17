@@ -15,6 +15,7 @@ import { EmbodiedHint } from "./EmbodiedHint";
 import { GraphicsToggle } from "./GraphicsToggle";
 import { HelpButton, HelpGuide } from "./HelpGuide";
 import { LordPanel } from "./LordPanel";
+import { MapEventCard } from "./MapEventCard";
 import { ResourceBar } from "./ResourceBar";
 import { StatusBadges } from "./StatusBadges";
 import { SuccessionOverlay } from "./SuccessionOverlay";
@@ -81,6 +82,7 @@ export function GameHud() {
           <div className="pointer-events-none absolute inset-x-0 top-11 z-50 flex flex-col items-center gap-2 px-3">
             <ResourceBar house={me.house} production={production} upkeepPerTick={upkeepPerTick} season={season} castleCount={castleCount} />
             <StatusBadges me={me} gameTimeMs={gameTimeMs} />
+            <MapEventCard meId={me.id} gameTimeMs={gameTimeMs} />
             <WinterAlert house={me.house} season={season} />
           </div>
           <Toasts />

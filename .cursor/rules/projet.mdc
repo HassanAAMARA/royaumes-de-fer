@@ -9,7 +9,7 @@ Jeu de stratégie médiéval 3D, multijoueur. Répondre en français. Le joueur 
 
 Monorepo : Next.js (`apps/web`), serveur Colyseus (`apps/server`), simulation autoritaire dans `packages/shared`. Le client n'est pas la source de vérité.
 
-Dernier commit : « fix: gentler early game, garrison no longer charges idle neighbours, AI waves capped » (début de partie adouci), sur `ed2c688` « feat: visceral action combat with 3-hit combos, heavy strikes, dodge, parry and sword trails » (combat d'action du Seigneur, Warrok en jeu), lui-même sur `3854023` (terrain PBR, ciel HDR, verrouillage, Seigneur / Warrok Mixamo). Tout est commité.
+Dernier commit : « feat: map events, vendetta system and siege duel bonus » (événements de carte, Ennemi Juré, bonus du duel aux portes), sur `dd9b5f8` « fix: gentler early game, garrison no longer charges idle neighbours, AI waves capped » (début de partie adouci), sur `ed2c688` « feat: visceral action combat with 3-hit combos, heavy strikes, dodge, parry and sword trails » (combat d'action du Seigneur, Warrok en jeu), lui-même sur `3854023` (terrain PBR, ciel HDR, verrouillage, Seigneur / Warrok Mixamo). Tout est commité.
 
 ## Déjà en place
 
@@ -34,9 +34,14 @@ Dernier commit : « fix: gentler early game, garrison no longer charges idle nei
   - Client : `LordCombatControls.tsx` (entrées, prédiction, tampon), `combatFeel.ts` (hitstop, secousse, pose locale), `CombatEffects.tsx` (chiffres flottants, étincelles, onde de choc, étoiles d'étourdissement), `SwordTrail.ts` (traînée sur l'os `mixamorigSword_joint`), `combatSound.ts` (WebAudio). Les régiments touchés flashent (couleur par instance créée dès l'apparition) et reculent.
   - En Vue Incarnée, le clic droit sert à la garde : plus d'ordre ni de sélection au clic.
 
+- Scénarios dynamiques (`packages/shared/src/scenarios.ts`, logique dans `WorldSim`, tests dans `sim-smoke.ts` section 12) :
+  - Événements de carte : toutes les 4 min de jeu (`MAP_EVENT_INTERVAL_MS`, le premier à 4 min) une Caravane Royale ou un Trésor Contesté apparaît (terre ferme, ≥ 55 m des châteaux, tirages isolés `mapEventRandom`). Un seul à la fois, il s'évanouit après 3 min. Le premier Seigneur dont un régiment ou l'avatar est dans la zone (16 m) la tient 15 s sans rival hostile (compte suspendu si contesté, remis à zéro si la zone est vide) et empoche Or / Acier / Vivres. La Maison IA la plus proche (≥ 3 régiments dont 2 au repos, < 150 m) y envoie un régiment (`sendEnvoy`). État dans `snapshot.mapEvents` (schéma `MapEventState`). Client : `MapEventMarker.tsx` (faisceau, anneau et jauge au sol, étiquette), carte `MapEventCard.tsx` en haut de l'écran.
+  - Vendetta : `Lord.swornEnemyId` / `swornCastleId`. Le meurtrier du Seigneur d'un joueur, ou celui qui lui prend un château, devient Ennemi Juré. Vengeance (+250 Or, +30 Influence, `vendettaAvenged`) : le joueur abat le Seigneur de l'ennemi (`duel`), reprend le château perdu (`castle`) ou anéantit sa Maison (`defeat`). Client : `VendettaIcon` (Diplomatie, badge `StatusBadges`), `VendettaMarks.tsx` (sprite rouge au-dessus des châteaux de l'Ennemi Juré).
+  - Duel aux portes : un joueur qui abat en duel (coup d'avatar, `attackerId` « hero:… ») le Seigneur d'un ennemi à moins de 120 m d'un de ses châteaux lui retire 30 % de ses PV max (jamais sous 1 PV, repos de 90 s par château, `siegeDuelWon`).
+
 ## À ne pas casser
 
-- Le nombre de lumières reste constant : on change l'intensité, on n'ajoute pas ni ne retire de lumière (recompilation des shaders, gels de plusieurs secondes). Les effets de combat sont tous non éclairés (sprites, MeshBasic, ShaderMaterial).
+- Le nombre de lumières reste constant : on change l'intensité, on n'ajoute pas ni ne retire de lumière (recompilation des shaders, gels de plusieurs secondes). Les effets de combat sont tous non éclairés (sprites, MeshBasic, ShaderMaterial). Idem pour le marqueur d'événement et les marques de vendetta, qui restent montés avec opacité 0 (un objet masqué ne serait compilé qu'à sa première apparition).
 - Ne jamais se connecter au compte Adobe / Mixamo du joueur, même s'il redonne le mot de passe.
 
 ## Suite prévue

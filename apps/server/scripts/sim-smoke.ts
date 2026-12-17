@@ -975,5 +975,192 @@ const rich = (sim: WorldSim, lordId: string) => {
   }
 }
 
+/* ---------------- 12. Scénarios dynamiques : événements de carte, vendetta, duel aux portes ---------------- */
+{
+  type Internals = {
+    captureCastle(castle: (typeof WorldSim.prototype.state.castles)[string], conquerorId: string): void;
+  };
+  const fresh = () => {
+    const sim = new WorldSim({ allowTimeScale: true });
+    sim.addPlayer("p1", houseFor("north"));
+    return sim;
+  };
+  const kinds = new Set(["caravan", "treasure"]);
+  /** Retire les régiments IA envoyés vers l'événement : le test de capture ne dépend plus du hasard. */
+  const dropEnvoys = (sim: WorldSim, x: number, z: number) => {
+    for (const army of Object.values(sim.state.armies)) {
+      if (army.ownerId.startsWith("ai:") && army.moving && Math.hypot(army.targetX - x, army.targetZ - z) < 4) delete sim.state.armies[army.id];
+    }
+  };
+
+  // Apparition à 4 min, envoi d'un régiment IA, capture après 15 s, rival qui suspend le compte.
+  {
+    const sim = fresh();
+    run(sim, 239_000);
+    check("événement de carte : rien avant la 4e minute", Object.keys(sim.state.mapEvents).length === 0);
+    const spawn = run(sim, 2_000).find((e) => e.type === "mapEventSpawned");
+    const ev = Object.values(sim.state.mapEvents)[0];
+    check("événement de carte : il apparaît à 4 min, notifié", !!spawn && !!ev && kinds.has(ev.kind), ev ? `${ev.kind} à ${ev.x.toFixed(0)},${ev.z.toFixed(0)}` : "absent");
+    if (ev) {
+      const nearestCastle = Math.min(...SEAT_IDS.map((id) => Math.hypot(SEATS[id].x - ev.x, SEATS[id].z - ev.z)));
+      check(
+        "événement de carte : sur la terre ferme, loin des remparts",
+        getNavGrid().isPassable(ev.x, ev.z, false) && nearestCastle >= 55,
+        `château le plus proche à ${nearestCastle.toFixed(0)} m`,
+      );
+      const envoys = Object.values(sim.state.armies).filter((a) => a.ownerId.startsWith("ai:") && a.moving && Math.hypot(a.targetX - ev.x, a.targetZ - ev.z) < 4);
+      check("événement de carte : une Maison IA y envoie un régiment", envoys.length === 1, `${envoys.length} régiment(s) en route`);
+      dropEnvoys(sim, ev.x, ev.z);
+
+      const p1 = sim.state.lords.p1;
+      const [mine] = armiesOf(sim, "p1");
+      const [foe] = armiesOf(sim, aiLordId("crown"));
+      const gold = p1.resources.gold;
+      sim.debugPlaceArmy(mine.id, ev.x - 10, ev.z);
+      run(sim, 4_000);
+      check("événement de carte : le premier arrivé tient la zone", ev.claimantId === "p1" && ev.progressMs >= 3_000 && !ev.contested, `${ev.progressMs} ms`);
+
+      // Un rival hostile entre dans la zone : le compte est suspendu.
+      sim.debugPlaceArmy(foe.id, ev.x + 10, ev.z);
+      run(sim, 2_000);
+      const frozen = ev.progressMs;
+      run(sim, 5_000);
+      check("événement de carte : un rival dans la zone suspend le compte", ev.contested && ev.progressMs === frozen && ev.claimantId === "p1", `${ev.progressMs} ms`);
+
+      delete sim.state.armies[foe.id];
+      const events = run(sim, 20_000, (e) => e.type === "mapEventClaimed");
+      const claimed = events.find((e) => e.type === "mapEventClaimed");
+      check(
+        "événement de carte : 15 s tenues, le butin est à lui",
+        claimed?.type === "mapEventClaimed" &&
+          claimed.lordId === "p1" &&
+          Object.keys(sim.state.mapEvents).length === 0 &&
+          p1.resources.gold - gold >= ev.gold &&
+          claimed.gold === ev.gold,
+        `+${(p1.resources.gold - gold).toFixed(0)} Or`,
+      );
+    }
+  }
+
+  // Sans preneur, l'événement s'évanouit avant le suivant ; son avatar compte aussi comme présence.
+  {
+    const sim = fresh();
+    sim.state.gameTimeMs = 479_000;
+    run(sim, 1_000);
+    const ev = Object.values(sim.state.mapEvents)[0];
+    check("événement de carte : le suivant apparaît 4 min plus tard", !!ev && ev.spawnedMs === 480_000);
+    if (ev) {
+      const hero = sim.state.heroes.p1;
+      hero.x = ev.x;
+      hero.z = ev.z;
+      hero.moving = false;
+      run(sim, 5_000);
+      check("événement de carte : l'avatar du Seigneur compte comme présence", ev.claimantId === "p1" && ev.progressMs >= 4_000, `${ev.progressMs} ms`);
+      hero.x = SEATS.north.x;
+      hero.z = SEATS.north.z + 20;
+      run(sim, 2_000);
+      check("événement de carte : quitter la zone remet le compte à zéro", ev.claimantId === "" && ev.progressMs === 0);
+      const events = run(sim, 190_000);
+      check(
+        "événement de carte : sans preneur, il s'évanouit avant le suivant",
+        events.some((e) => e.type === "mapEventExpired") && Object.keys(sim.state.mapEvents).length === 0,
+      );
+    }
+  }
+
+  // Vendetta : le Seigneur du joueur est abattu.
+  {
+    const sim = fresh();
+    const [x, z] = [SEATS.north.x + 60, SEATS.north.z + 60];
+    sim.debugPlaceHero("p1", x, z);
+    const hero = sim.state.heroes.p1;
+    hero.hp = 0.2;
+    armiesOf(sim, aiLordId("crown")).forEach((a) => sim.debugPlaceArmy(a.id, x + 2, z + 2));
+    const events = run(sim, 30_000, (e) => e.type === "heroFallen");
+    const sworn = events.find((e) => e.type === "vendettaSworn");
+    check(
+      "vendetta : le meurtrier du Seigneur devient Ennemi Juré",
+      sim.state.lords.p1.swornEnemyId === aiLordId("crown") && sworn?.type === "vendettaSworn" && sworn.cause === "hero",
+      sim.state.lords.p1.swornEnemyId,
+    );
+  }
+
+  // Vendetta : château pris, château repris.
+  {
+    const sim = fresh();
+    const internals = sim as unknown as Internals;
+    const p1 = sim.state.lords.p1;
+    internals.captureCastle(sim.state.castles.north, aiLordId("east"));
+    sim.drainEvents();
+    check("vendetta : celui qui prend le château devient Ennemi Juré", p1.swornEnemyId === aiLordId("east") && p1.swornCastleId === "north");
+    const before = { ...p1.resources };
+    internals.captureCastle(sim.state.castles.north, "p1");
+    const avenged = sim.drainEvents().find((e) => e.type === "vendettaAvenged");
+    check(
+      "vendetta : reprendre le château venge : +250 Or, +30 Influence",
+      avenged?.type === "vendettaAvenged" &&
+        avenged.how === "castle" &&
+        p1.resources.gold - before.gold === 250 &&
+        p1.resources.influence - before.influence === 30 &&
+        p1.swornEnemyId === "",
+      `${(p1.resources.gold - before.gold).toFixed(0)} Or, ${(p1.resources.influence - before.influence).toFixed(0)} Influence`,
+    );
+  }
+
+  // Vendetta : anéantir la Maison de l'Ennemi Juré.
+  {
+    const sim = fresh();
+    const internals = sim as unknown as Internals;
+    sim.state.lords.p1.swornEnemyId = aiLordId("east");
+    internals.captureCastle(sim.state.castles.east, "p1");
+    const avenged = sim.drainEvents().find((e) => e.type === "vendettaAvenged");
+    check("vendetta : anéantir la Maison de l'Ennemi Juré le venge", avenged?.type === "vendettaAvenged" && avenged.how === "defeat" && !sim.state.lords[aiLordId("east")]);
+  }
+
+  // Duel devant les portes : le Seigneur terrasse Warrok, la garnison perd 30 % de ses PV ; vengeance en duel.
+  {
+    const sim = fresh();
+    const p1 = sim.state.lords.p1;
+    p1.swornEnemyId = aiLordId("east");
+    const challenger = sim.state.heroes.p1;
+    const warrok = sim.state.heroes[aiLordId("east")];
+    const castle = sim.state.castles.east;
+    const [fx, fz] = seatFacing("east");
+    const spot = getNavGrid().nearestPassable(warrok.x + fx * 40, warrok.z + fz * 40, false) as Point;
+    const duel = (hp: number) => {
+      challenger.hp = challenger.maxHp;
+      challenger.x = spot[0];
+      challenger.z = spot[1];
+      challenger.targetX = spot[0];
+      challenger.targetZ = spot[1];
+      challenger.moving = false;
+      warrok.hp = hp;
+      return run(sim, 40_000, (e) => e.type === "heroFallen" && e.lordId === aiLordId("east"));
+    };
+    const before = { ...p1.resources };
+    const first = duel(3);
+    const won = first.find((e) => e.type === "siegeDuelWon");
+    check(
+      "duel aux portes : la garnison perd 30 % de ses PV",
+      won?.type === "siegeDuelWon" && Math.abs(won.damage - castle.maxHp * 0.3) < 1e-6 && castle.hp <= castle.maxHp * 0.71 && won.castleId === "east",
+      `${castle.hp.toFixed(0)}/${castle.maxHp}`,
+    );
+    const avenged = first.find((e) => e.type === "vendettaAvenged");
+    check(
+      "vendetta : abattre l'Ennemi Juré en duel venge (+250 Or, +30 Influence)",
+      avenged?.type === "vendettaAvenged" && avenged.how === "duel" && p1.resources.gold - before.gold >= 250 && p1.resources.influence - before.influence >= 30 && p1.swornEnemyId === "",
+    );
+
+    // Délai de repos : un second duel gagné peu après n'ôte plus rien.
+    run(sim, 25_000);
+    const hpAfterFirst = castle.hp;
+    const second = duel(3);
+    check(
+      "duel aux portes : pas de second malus pendant le délai de repos",
+      second.some((e) => e.type === "heroFallen") && !second.some((e) => e.type === "siegeDuelWon") && castle.hp >= hpAfterFirst,
+    );
+  }
+}
+
 console.log(failures === 0 ? "\nTous les scénarios passent." : `\n${failures} échec(s).`);
 process.exit(failures === 0 ? 0 : 1);

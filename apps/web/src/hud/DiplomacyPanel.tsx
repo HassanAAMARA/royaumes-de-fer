@@ -11,6 +11,8 @@ import {
   pactInfluenceCost,
   SEAT_IDS,
   SEATS,
+  VENDETTA_BONUS_GOLD,
+  VENDETTA_BONUS_INFLUENCE,
   type Lord,
   type SeatId,
   type Treaty,
@@ -21,6 +23,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { useWorldStore } from "@/stores/worldStore";
 import { formatDuration } from "./format";
 import { ForgedPanel } from "./ui/ForgedPanel";
+import { VendettaIcon } from "./VendettaIcon";
 
 const minutes = (ms: number) => Math.round(ms / 60_000);
 const seconds = (ms: number) => Math.round(ms / 1000);
@@ -43,11 +46,16 @@ function LordRow({ me, lord, treaty, armyCount, castleIds, gameTimeMs }: LordRow
   const pactCost = pactInfluenceCost(me.house);
   const canAfford = me.resources.influence >= pactCost;
   const allied = treaty?.status === "active";
+  const sworn = me.swornEnemyId === lord.id;
 
   return (
     <li
       className={`rounded-[3px] border px-2.5 py-2 transition ${
-        allied ? "border-amber-400/70 bg-amber-950/30 shadow-[0_0_12px_rgba(242,193,78,0.25)]" : "border-[#4a3b26] bg-black/25"
+        sworn
+          ? "border-red-500/80 bg-red-950/40 shadow-[0_0_12px_rgba(220,38,38,0.35)]"
+          : allied
+            ? "border-amber-400/70 bg-amber-950/30 shadow-[0_0_12px_rgba(242,193,78,0.25)]"
+            : "border-[#4a3b26] bg-black/25"
       }`}
     >
       <div className="flex items-center gap-2">
@@ -82,6 +90,23 @@ function LordRow({ me, lord, treaty, armyCount, castleIds, gameTimeMs }: LordRow
           </button>
         </div>
       </div>
+
+      {sworn && (
+        <div
+          className="mt-1.5 flex items-center gap-1.5 rounded-sm border border-red-600/70 bg-red-950/70 px-2 py-1 text-[11px] text-red-100"
+          title="Abattez son Seigneur, reprenez le château perdu ou anéantissez sa Maison."
+        >
+          <VendettaIcon className="h-5 w-5 shrink-0 animate-pulse text-red-400" />
+          <span>
+            <b className="font-display tracking-widest">ENNEMI JURÉ</b>
+            {me.swornCastleId ? ` · reprenez ${SEATS[me.swornCastleId as SeatId].name}` : " · abattez son Seigneur"}
+            <span className="text-red-300/90">
+              {" "}
+              (+{VENDETTA_BONUS_GOLD} Or, +{VENDETTA_BONUS_INFLUENCE} Influence)
+            </span>
+          </span>
+        </div>
+      )}
 
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
         {!treaty && (
@@ -194,6 +219,7 @@ export function DiplomacyPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: numbe
     .filter((l) => l.id !== me.id)
     .sort((a, b) => Number(a.exiled) - Number(b.exiled) || SEAT_IDS.indexOf(a.seatId) - SEAT_IDS.indexOf(b.seatId));
   const pendingForMe = Object.values(treaties).filter((t) => t.status === "pending" && t.targetId === me.id).length;
+  const swornAlive = Boolean(me.swornEnemyId && lords[me.swornEnemyId]);
 
   return (
     <div className="pointer-events-none absolute right-4 top-40 z-50 w-80">
@@ -201,6 +227,7 @@ export function DiplomacyPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: numbe
         <button type="button" onClick={toggle} className="flex w-full items-center justify-between">
           <span className="font-display text-xs tracking-[0.3em] text-amber-100">DIPLOMATIE</span>
           <span className="flex items-center gap-2 text-[10px] text-stone-400">
+            {swornAlive && <VendettaIcon className="h-4 w-4 animate-pulse text-red-400" />}
             {pendingForMe > 0 && <span className="rounded-full bg-amber-500 px-1.5 text-[10px] font-bold text-black">{pendingForMe}</span>}
             {open ? "▾" : "▸"}
           </span>
