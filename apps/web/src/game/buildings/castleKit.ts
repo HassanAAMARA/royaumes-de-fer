@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { createStoneTexture } from "../textures/procedural";
+import { createRoofTexture, createStoneTexture } from "../textures/procedural";
 import { lerp } from "../utils/math";
 
 /** Taille (en unités monde) couverte par une répétition de la texture de pierre. */
@@ -115,6 +115,9 @@ function buildWindowMatrices() {
 
 function createKit() {
   const stoneTexture = createStoneTexture();
+  // Un cône est large de ~30 m à la base : 5 tuiles en largeur, 2 en hauteur gardent une échelle crédible.
+  const roofTexture = createRoofTexture();
+  roofTexture.repeat.set(5, 2);
 
   const materials = {
     stone: new THREE.MeshStandardMaterial({
@@ -131,7 +134,14 @@ function createKit() {
       bumpScale: 2,
       roughness: 1,
     }),
-    roof: new THREE.MeshStandardMaterial({ color: "#2b3038", roughness: 0.7, metalness: 0.15 }),
+    roof: new THREE.MeshStandardMaterial({
+      color: "#ffffff",
+      map: roofTexture,
+      bumpMap: roofTexture,
+      bumpScale: 1.6,
+      roughness: 0.75,
+      metalness: 0.08,
+    }),
     wood: new THREE.MeshStandardMaterial({ color: "#3b2a1d", roughness: 0.9 }),
     plaster: new THREE.MeshStandardMaterial({ color: "#8c8170", roughness: 0.95 }),
     iron: new THREE.MeshStandardMaterial({ color: "#2a2a2a", roughness: 0.4, metalness: 0.7 }),

@@ -17,14 +17,36 @@ const PINE_URLS = ["/models/trees/pine-0.glb", "/models/trees/pine-1.glb", "/mod
 const TREE_SPACING = 4.6;
 const noRaycast = () => {};
 
-function injectTreeSnow(shader: Parameters<THREE.Material["onBeforeCompile"]>[0]) {
+type Shader = Parameters<THREE.Material["onBeforeCompile"]>[0];
+
+/**
+ * Ombre au pied : la base des arbres s'assombrit (ombre portée du couvert, terre), leur cime s'éclaircit
+ * un peu. Atténuée l'hiver, où la neige éclaire le sous-bois. `height` : hauteur du modèle.
+ */
+function injectTreeShade(shader: Shader, height: number) {
   shader.uniforms.uWinter = seasonUniforms.uWinter;
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\nvarying float vTreeY;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvTreeY = position.y;");
+  shader.fragmentShader = shader.fragmentShader
+    .replace("#include <common>", "#include <common>\nuniform float uWinter;\nvarying float vTreeY;")
+    .replace(
+      "#include <color_fragment>",
+      `#include <color_fragment>
+float treeBase = smoothstep(0.0, ${height.toFixed(2)} * 0.5, vTreeY);
+float treeCrown = smoothstep(${height.toFixed(2)} * 0.55, ${height.toFixed(2)}, vTreeY);
+diffuseColor.rgb *= mix(mix(0.38, 0.7, uWinter), 1.0, treeBase) * mix(1.0, 1.14, treeCrown);`,
+    );
+}
+
+function injectTreeSnow(shader: Shader, height: number) {
   shader.uniforms.uSnowColor = seasonUniforms.uSnowColor;
+  injectTreeShade(shader, height);
   shader.vertexShader = shader.vertexShader
     .replace("#include <common>", "#include <common>\nvarying float vTreeSnow;")
     .replace("#include <begin_vertex>", "#include <begin_vertex>\nvTreeSnow = smoothstep(0.25, 0.8, normal.y);");
   shader.fragmentShader = shader.fragmentShader
-    .replace("#include <common>", "#include <common>\nuniform float uWinter;\nuniform vec3 uSnowColor;\nvarying float vTreeSnow;")
+    .replace("#include <common>", "#include <common>\nuniform vec3 uSnowColor;\nvarying float vTreeSnow;")
     .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, uSnowColor, vTreeSnow * uWinter * 0.9);");
 }
 
@@ -56,10 +78,12 @@ function pineParts(gltf: GLTF): PinePart[] {
     groups.forEach((group, index) => {
       const source = materials[group.materialIndex ?? index] ?? materials[0];
       const material = source.clone();
-      if (source.name !== "Wood") {
-        material.onBeforeCompile = injectTreeSnow;
-        material.customProgramCacheKey = () => "pine-snow";
-      }
+      // Le tronc ne porte pas de neige, mais s'assombrit lui aussi au pied.
+      baked.computeBoundingBox();
+      const height = Math.max(1, baked.boundingBox?.max.y ?? 1);
+      const snowy = source.name !== "Wood";
+      material.onBeforeCompile = (shader) => (snowy ? injectTreeSnow(shader, height) : injectTreeShade(shader, height));
+      material.customProgramCacheKey = () => `${snowy ? "pine-snow" : "pine-trunk"}-${height.toFixed(2)}`;
       const geometry = baked.groups.length > 1 ? sliceGeometry(baked, group.start, group.count) : baked;
       parts.push({ geometry, material });
     });
@@ -90,6 +114,22 @@ function buildTreeMatrices() {
   return groups;
 }
 
+const tint = new THREE.Color();
+
+/** Variation de teinte propre à chaque arbre (déterministe, d'après sa position) : plus de forêt clonée. */
+function treeTint(matrix: THREE.Matrix4, out: THREE.Color) {
+  const x = matrix.elements[12];
+  const z = matrix.elements[14];
+  const hash = (k: number) => {
+    const v = Math.sin(x * 12.9898 + z * 78.233 + k * 37.719) * 43758.5453;
+    return v - Math.floor(v);
+  };
+  const light = 0.74 + hash(1) * 0.4;
+  // Légère dérive vers le jaune-vert ou le bleu-vert selon l'arbre.
+  const drift = hash(2) - 0.5;
+  return out.setRGB(light * (1 + drift * 0.16), light * (1 + hash(3) * 0.06), light * (1 - drift * 0.14));
+}
+
 function PinePatch({ gltf, matrices }: { gltf: GLTF; matrices: THREE.Matrix4[] }) {
   const parts = useMemo(() => pineParts(gltf), [gltf]);
   const meshes = useRef<(THREE.InstancedMesh | null)[]>([]);
@@ -97,8 +137,12 @@ function PinePatch({ gltf, matrices }: { gltf: GLTF; matrices: THREE.Matrix4[] }
   useLayoutEffect(() => {
     for (const mesh of meshes.current) {
       if (!mesh) continue;
-      matrices.forEach((matrix, index) => mesh.setMatrixAt(index, matrix));
+      matrices.forEach((matrix, index) => {
+        mesh.setMatrixAt(index, matrix);
+        mesh.setColorAt(index, treeTint(matrix, tint));
+      });
       mesh.instanceMatrix.needsUpdate = true;
+      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.computeBoundingSphere();
     }
   }, [matrices, parts]);

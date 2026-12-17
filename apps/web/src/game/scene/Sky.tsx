@@ -11,8 +11,8 @@ import { SUN_DIRECTION } from "./sun";
 /** Ciels photographiques (Poly Haven, CC0) : crépuscule d'été, couvert d'hiver. */
 const SKY_FILES = ["/textures/sky/summer_2k.hdr", "/textures/sky/winter_2k.hdr", "/textures/sky/summer_env_1k.hdr"];
 const SKY_RADIUS = 1500;
-const SUMMER_EXPOSURE = 0.85;
-const WINTER_EXPOSURE = 0.75;
+const SUMMER_EXPOSURE = 0.7;
+const WINTER_EXPOSURE = 0.66;
 /** Part de lumière ambiante apportée par le ciel (reflets des armures, ombres débouchées). */
 export const ENVIRONMENT_INTENSITY = 0.45;
 
@@ -41,6 +41,8 @@ void main() {
 `;
 
 const fragmentShader = glsl`
+const float SKY_SATURATION = 1.45;
+const float SKY_CONTRAST = 0.6;
 uniform sampler2D tSummer;
 uniform sampler2D tWinter;
 uniform float uSummerOffset;
@@ -49,6 +51,9 @@ uniform float uSummerExposure;
 uniform float uWinterExposure;
 uniform float uWinter;
 uniform vec3 uFogColor;
+uniform vec3 uTint;
+uniform float uSummerMean;
+uniform float uWinterMean;
 varying vec3 vDirection;
 
 vec3 sampleSky(sampler2D tex, vec3 dir, float offset) {
@@ -63,8 +68,17 @@ void main() {
   vec3 summer = sampleSky(tSummer, skyDir, uSummerOffset) * uSummerExposure;
   vec3 winter = sampleSky(tWinter, skyDir, uWinterOffset) * uWinterExposure;
   vec3 color = mix(summer, winter, uWinter);
+  // Étalonnage : couleurs plus riches, nuages plus contrastés (écart à la luminance moyenne du ciel),
+  // puis teinte de la saison (dorée l'été, ambrée l'automne, bleutée l'hiver).
+  float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  color = mix(vec3(lum), color, SKY_SATURATION);
+  float mean = mix(uSummerMean, uWinterMean, uWinter);
+  color *= pow(clamp(lum / max(mean, 1e-4), 0.2, 4.0), SKY_CONTRAST);
+  color *= uTint;
+  // Voûte un peu plus profonde au zénith : l'œil lit un vrai dégradé jusqu'à l'horizon.
+  color *= mix(vec3(1.0), vec3(0.62, 0.78, 1.05), smoothstep(0.2, 0.9, dir.y) * 0.7);
   // Brume d'horizon : raccord avec le brouillard qui noie le relief lointain.
-  float haze = 1.0 - smoothstep(-0.02, 0.22, dir.y);
+  float haze = 1.0 - smoothstep(-0.02, 0.17, dir.y);
   color = mix(color, uFogColor, haze * 0.85);
   gl_FragColor = vec4(color, 1.0);
   #include <tonemapping_fragment>
@@ -95,6 +109,21 @@ function findSunU(texture: HdrTexture) {
   return bestU;
 }
 
+/** Luminance moyenne de l'hémisphère supérieur, exposition comprise : pivot du contraste des nuages. */
+function meanLuminance(texture: HdrTexture, exposure: number) {
+  const { data, width, height } = texture.image;
+  let sum = 0;
+  let n = 0;
+  for (let row = 0; row < height / 2; row += 2) {
+    for (let col = 0; col < width; col += 4) {
+      const i = (row * width + col) * 4;
+      sum += texel(data, i) * 0.2126 + texel(data, i + 1) * 0.7152 + texel(data, i + 2) * 0.0722;
+      n++;
+    }
+  }
+  return (sum / n) * exposure;
+}
+
 /** Moyenne de la bande d'horizon (de 0° à 8° au-dessus). */
 function horizonColor(texture: HdrTexture, exposure: number, out: THREE.Color) {
   const { data, width, height } = texture.image;
@@ -115,7 +144,7 @@ function horizonColor(texture: HdrTexture, exposure: number, out: THREE.Color) {
   out.setRGB((r / n) * exposure, (g / n) * exposure, (b / n) * exposure, THREE.LinearSRGBColorSpace);
   // Brume un peu plus sourde et moins teintée que le ciel : le relief lointain ne vire pas au rose.
   const grey = out.r * 0.2126 + out.g * 0.7152 + out.b * 0.0722;
-  return out.lerp(new THREE.Color(grey, grey, grey), 0.35).multiplyScalar(0.8);
+  return out.lerp(new THREE.Color(grey, grey, grey), 0.2).multiplyScalar(0.8);
 }
 
 /** Décalage d'équirectangulaire qui place le soleil de l'image dans la direction du soleil de la scène. */
@@ -148,6 +177,9 @@ function createSkyMaterial(summer: HdrTexture, winter: HdrTexture) {
       uWinterExposure: { value: WINTER_EXPOSURE },
       uWinter: seasonUniforms.uWinter,
       uFogColor: fogColor,
+      uTint: seasonUniforms.uSkyTint,
+      uSummerMean: { value: meanLuminance(summer, SUMMER_EXPOSURE) },
+      uWinterMean: { value: meanLuminance(winter, WINTER_EXPOSURE) },
     },
     side: THREE.BackSide,
     depthWrite: false,

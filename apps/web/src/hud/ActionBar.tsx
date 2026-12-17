@@ -235,7 +235,7 @@ export function ActionBar({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
   );
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 bottom-3 z-50 flex flex-col items-center gap-2">
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-50 flex flex-col items-center gap-2">
       <SelectedArmyPanel me={me} />
       {open ? (
         <>
@@ -259,7 +259,7 @@ export function ActionBar({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
               </span>
             </div>
           </ForgedPanel>
-          <div className="text-[10px] tracking-wide text-stone-300/70 [text-shadow:0_1px_2px_#000]">
+          <div className="mb-1 max-w-[min(64rem,78vw)] rounded-full border border-white/5 bg-black/60 px-4 py-1 text-center text-[11px] leading-snug tracking-wide text-stone-100/90 shadow-[0_2px_10px_rgba(0,0,0,0.6)] [text-shadow:0_1px_2px_#000]">
             Clic gauche : sélectionner · Clic droit : marcher, poursuivre ou assiéger · Glisser : pivoter ou déplacer la vue · Molette : zoom · V :
             Vue Incarnée · H : masquer l&apos;interface
           </div>

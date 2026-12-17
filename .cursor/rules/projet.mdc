@@ -39,6 +39,8 @@ Dernier commit : « feat: map events, vendetta system and siege duel bonus » (�
   - Vendetta : `Lord.swornEnemyId` / `swornCastleId`. Le meurtrier du Seigneur d'un joueur, ou celui qui lui prend un château, devient Ennemi Juré. Vengeance (+250 Or, +30 Influence, `vendettaAvenged`) : le joueur abat le Seigneur de l'ennemi (`duel`), reprend le château perdu (`castle`) ou anéantit sa Maison (`defeat`). Client : `VendettaIcon` (Diplomatie, badge `StatusBadges`), `VendettaMarks.tsx` (sprite rouge au-dessus des châteaux de l'Ennemi Juré).
   - Duel aux portes : un joueur qui abat en duel (coup d'avatar, `attackerId` « hero:… ») le Seigneur d'un ennemi à moins de 120 m d'un de ses châteaux lui retire 30 % de ses PV max (jamais sous 1 PV, repos de 90 s par château, `siegeDuelWon`).
 
+- Finitions visuelles : ciel étalonné dans le shader (`Sky.tsx` : saturation, contraste des nuages, zénith bleuté) avec une teinte par saison (`SKY_TINTS` dans `SeasonCycle.tsx`, `seasonUniforms.uSkyTint`, appliquée aussi au brouillard) ; pied des sapins assombri et teinte propre à chaque arbre (`Forests.tsx`, couleurs d'instance) ; toits d'ardoises et de tuiles (`createRoofTexture`) ; ligne d'aide du bas sur fond sombre (`ActionBar.tsx`).
+
 ## À ne pas casser
 
 - Le nombre de lumières reste constant : on change l'intensité, on n'ajoute pas ni ne retire de lumière (recompilation des shaders, gels de plusieurs secondes). Les effets de combat sont tous non éclairés (sprites, MeshBasic, ShaderMaterial). Idem pour le marqueur d'événement et les marques de vendetta, qui restent montés avec opacité 0 (un objet masqué ne serait compilé qu'à sa première apparition).

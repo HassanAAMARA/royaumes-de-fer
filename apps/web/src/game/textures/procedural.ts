@@ -88,6 +88,69 @@ export function getRadialGlowTexture() {
   return radialGlow;
 }
 
+/**
+ * Toit d'ardoises et de tuiles : rangées décalées de teintes variées (ardoise bleutée, grise, quelques
+ * tuiles brunes ou verdies de mousse), joints sombres, bord inférieur ombré. Sert aussi de bump map.
+ */
+export function createRoofTexture(seed = 57, size = 256) {
+  const rng = mulberry32(seed);
+  const { canvas, ctx } = createCanvas(size);
+  const rows = 8;
+  const rowHeight = size / rows;
+  const palette: [number, number, number][] = [
+    [78, 88, 104],
+    [92, 100, 112],
+    [64, 72, 88],
+    [104, 96, 92],
+    [112, 76, 62],
+    [72, 92, 80],
+  ];
+  const weights = [0.3, 0.28, 0.2, 0.1, 0.07, 0.05];
+
+  ctx.fillStyle = "#15171b";
+  ctx.fillRect(0, 0, size, size);
+  for (let row = 0; row < rows; row++) {
+    const y = row * rowHeight;
+    const width = size / 8;
+    let x = (row % 2) * (width / 2) - width;
+    while (x < size) {
+      let roll = rng();
+      let pick = 0;
+      for (let i = 0; i < weights.length; i++) {
+        roll -= weights[i];
+        if (roll <= 0) {
+          pick = i;
+          break;
+        }
+      }
+      const [r, g, b] = palette[pick];
+      const shade = 0.82 + rng() * 0.36;
+      ctx.fillStyle = `rgb(${Math.round(r * shade)}, ${Math.round(g * shade)}, ${Math.round(b * shade)})`;
+      const draw = (bx: number) => ctx.fillRect(bx + 1, y + 1, width - 2, rowHeight - 1);
+      draw(x);
+      if (x + width > size) draw(x - size);
+      // Bord bas ombré : chaque rangée recouvre la suivante.
+      const edge = ctx.createLinearGradient(0, y + rowHeight * 0.55, 0, y + rowHeight);
+      edge.addColorStop(0, "rgba(0,0,0,0)");
+      edge.addColorStop(1, "rgba(0,0,0,0.45)");
+      ctx.fillStyle = edge;
+      ctx.fillRect(x + 1, y + rowHeight * 0.55, width - 2, rowHeight * 0.45);
+      if (x + width > size) ctx.fillRect(x - size + 1, y + rowHeight * 0.55, width - 2, rowHeight * 0.45);
+      x += width;
+    }
+  }
+
+  const image = ctx.getImageData(0, 0, size, size);
+  for (let i = 0; i < image.data.length; i += 4) {
+    const n = (rng() - 0.5) * 18;
+    image.data[i] = Math.max(0, Math.min(255, image.data[i] + n));
+    image.data[i + 1] = Math.max(0, Math.min(255, image.data[i + 1] + n));
+    image.data[i + 2] = Math.max(0, Math.min(255, image.data[i + 2] + n));
+  }
+  ctx.putImageData(image, 0, 0);
+  return toRepeatingTexture(canvas);
+}
+
 /** Appareil de pierres de taille irrégulières, joints sombres. */
 export function createStoneTexture(seed = 21, size = 512) {
   const rng = mulberry32(seed);
