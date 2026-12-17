@@ -217,13 +217,17 @@ const rich = (sim: WorldSim, lordId: string) => {
 {
   const sim = new WorldSim({ allowTimeScale: true, seed: 7 });
   sim.addPlayer("p1", houseFor("north"));
+  sim.state.timeScale = 10;
+  // Délai de grâce de 5 min : le joueur trahit juste avant sa fin (le statut de Parjure dure aussi 5 min).
+  const early = run(sim, 280_000);
   sim.handleCommand("p1", { type: "proposePact", targetId: aiLordId("crown") });
   const treaty = Object.values(sim.state.treaties)[0];
   sim.handleCommand("p1", { type: "betray", treatyId: treaty.id });
   check("le joueur est Parjure", sim.state.lords.p1.oathbreakerUntilMs > sim.state.gameTimeMs);
+  check("aucune offensive pendant le délai de grâce", !early.some((e) => e.type === "offensive"));
 
-  sim.state.timeScale = 10;
-  const events = run(sim, 200_000);
+  // La première vague part à 5 min ; on s'arrête avant la chute du château.
+  const events = run(sim, 30_000);
   const offensives = events.filter((e): e is Extract<WorldEvent, { type: "offensive" }> => e.type === "offensive");
   const sizes = ["crown", "south", "east", "west"].map((s) => armiesOf(sim, aiLordId(s as SeatId)).length);
   check("les IA recrutent jusqu'à 3 régiments et plus", sizes.every((n) => n >= 3), sizes.join(","));
@@ -731,6 +735,12 @@ const rich = (sim: WorldSim, lordId: string) => {
     const intruder: Point = [seat.x + fx * 60 + fz * 24, seat.z + fz * 60 - fx * 24];
     sim.debugPlaceArmy(near.id, ...intruder);
     check("l'intrus est bien dans le rayon d'approche des murs", Math.hypot(intruder[0] - seat.x, intruder[1] - seat.z) < GARRISON_ENGAGE_RADIUS);
+    // Immobile à son poste (comme les ralliements d'un château voisin), il n'est pas une menace : la garnison reste.
+    stepFor(sim, 8_000);
+    check("un régiment ennemi posté sans bouger n'attire pas la garnison", guards.every((a) => !a.chaseTargetId && !a.moving));
+    // Il marche sur le château : la garnison sort.
+    // (les commandes des Seigneurs IA ne passent pas par handleCommand : on donne l'ordre comme le fait l'IA.)
+    (sim as unknown as { orderSiege(army: typeof near, castleId: string, silent: boolean): boolean }).orderSiege(near, "north", true);
     let sallied = 0;
     stepFor(sim, 90_000, () => {
       if (sim.state.armies[near.id]) sallied = Math.max(sallied, guards.filter((a) => a.chaseTargetId === near.id).length);
@@ -743,6 +753,20 @@ const rich = (sim: WorldSim, lordId: string) => {
       guards.map((a, i) => Math.hypot(a.x - homes[i][0], a.z - homes[i][1]).toFixed(1)).join(","),
     );
   }
+}
+
+/* ---------------- 10 bis. Port-Aurore : la garnison ne court pas chez le voisin ---------------- */
+{
+  // Au centre de la carte, les ralliements de Brisemer sont à ~80 m des murs : la garnison les ignorait mal.
+  const sim = new WorldSim({ allowTimeScale: true });
+  sim.addPlayer("p1", houseFor("crown"));
+  sim.handleCommand("p1", { type: "recruit", unit: "infantry" });
+  sim.handleCommand("p1", { type: "recruit", unit: "archer" });
+  const before = armiesOf(sim, "p1").reduce((sum, a) => sum + a.count, 0);
+  sim.state.timeScale = 10;
+  run(sim, 240_000);
+  const after = armiesOf(sim, "p1").reduce((sum, a) => sum + a.count, 0);
+  check("Port-Aurore : la garnison garde tous ses soldats pendant la grâce", after === before && armiesOf(sim, "p1").length === 3, `${before} → ${after}`);
 }
 
 /* ---------------- 11. Combat d'action du Seigneur ---------------- */

@@ -9,7 +9,7 @@ Jeu de stratégie médiéval 3D, multijoueur. Répondre en français. Le joueur 
 
 Monorepo : Next.js (`apps/web`), serveur Colyseus (`apps/server`), simulation autoritaire dans `packages/shared`. Le client n'est pas la source de vérité.
 
-Dernier commit : « feat: visceral action combat with 3-hit combos, heavy strikes, dodge, parry and sword trails » (combat d'action du Seigneur, Warrok en jeu), sur `3854023` (terrain PBR, ciel HDR, verrouillage, Seigneur / Warrok Mixamo). Tout est commité.
+Dernier commit : « fix: gentler early game, garrison no longer charges idle neighbours, AI waves capped » (début de partie adouci), sur `ed2c688` « feat: visceral action combat with 3-hit combos, heavy strikes, dodge, parry and sword trails » (combat d'action du Seigneur, Warrok en jeu), lui-même sur `3854023` (terrain PBR, ciel HDR, verrouillage, Seigneur / Warrok Mixamo). Tout est commité.
 
 ## Déjà en place
 
@@ -24,6 +24,7 @@ Dernier commit : « feat: visceral action combat with 3-hit combos, heavy strike
   - Escorte : suit le Seigneur en formation (A*), attaque la cible du Seigneur (charge F, mêlée, siège de château). Un ordre direct du joueur la rend à la garnison.
   - Garnison : tient le château, ne sort que contre les ennemis à portée (`GARRISON_ENGAGE_RADIUS`) puis revient.
   - Commandes : `setRole`, `callEscort`, `dismissEscort`, `heroCharge` (toutes validées par `parseCommand`). Touche G (appeler / renvoyer), bouton du panneau du régiment, médaillon couronne / bouclier sur l'étiquette.
+  - Menace : seul un ennemi qui attaque, assiège, poursuit ou marche vers les murs fait sortir la garnison (`threatsNear`). Un régiment posté sans bouger ne compte pas : à Port-Aurore (centre de la carte), les ralliements de Brisemer sont à ~80 m des murs et la garnison allait s'y faire tuer.
   - Limite connue : NavGrid (cases de 4 m) laisse passer un cours d'eau plus fin que ça (amont de `RIVERS[0]`).
 
 - Combat d'action du Seigneur (Vue Incarnée), autoritaire côté serveur :
@@ -40,4 +41,6 @@ Dernier commit : « feat: visceral action combat with 3-hit combos, heavy strike
 
 ## Suite prévue
 
-Base de données et boutique Stripe. Les offensives de l'IA sont encore trop rapides.
+Base de données et boutique Stripe. Pistes d'équilibrage : l'or s'accumule sans usage une fois les 10 régiments levés (murs, soins, renforts à prévoir) ; en 30 min l'IA se fige à 2 châteaux pour les deux derniers camps ; écran de chargement du monde 3D (noir une dizaine de secondes).
+
+Rythme de l'IA (`WorldSim.ts`) : 5 min de grâce (`AI_GRACE_MS`) sans offensive ni cible sur un nouveau joueur, puis une vague de 3 régiments au plus (`AI_OFFENSIVE_MAX_ARMIES`) toutes les 100 s. Mesuré : un joueur à 2 recrues tient ~7 min, un joueur à 10 régiments tient 20 min. Le Parjure dure aussi 5 min (`OATHBREAKER_MS`) : il expire à la fin de la grâce.

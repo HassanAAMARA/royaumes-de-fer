@@ -9,7 +9,7 @@ const CHAPTERS = [
   },
   {
     title: "Lever une armée",
-    text: "Touches 1, 2 et 3 : Infanterie, Archers, Cavalerie. Chaque régiment consomme des Vivres, et vous n'en commandez que dix. Clic gauche pour sélectionner. Clic droit sur la carte pour marcher, sur un ennemi pour le poursuivre, sur un château pour l'assiéger.",
+    text: "Touches 1, 2 et 3 : Infanterie, Archers, Cavalerie. Recrutez dès le début : les Seigneurs rivaux vous laissent environ cinq minutes avant de marcher sur votre château. Chaque régiment consomme des Vivres, et vous n'en commandez que dix. Clic gauche pour sélectionner. Clic droit sur la carte pour marcher, sur un ennemi pour le poursuivre, sur un château pour l'assiéger.",
   },
   {
     title: "Votre Seigneur",

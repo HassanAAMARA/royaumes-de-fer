@@ -86,6 +86,7 @@ import {
   ESCORT_REPATH_INTERVAL_MS,
   ESCORT_REST_DISTANCE,
   ESCORT_SLOTS,
+  GARRISON_APPROACH_RATIO,
   GARRISON_ENGAGE_RADIUS,
   GARRISON_LEASH_RADIUS,
   MAX_ESCORT_ARMIES,
@@ -144,11 +145,14 @@ const ARMY_REMOVAL_THRESHOLD = 0.5;
 const CHASE_REPATH_DISTANCE = 6;
 
 /* Comportement des seigneurs IA (en temps de jeu). */
-const AI_GRACE_MS = 120_000;
+/** Avant ce délai, l'IA ne lance aucune offensive et épargne les nouveaux venus : le temps de lever une garnison. */
+const AI_GRACE_MS = 300_000;
 const AI_RECRUIT_INTERVAL_MS = 25_000;
 const AI_MAX_ARMIES = 6;
 const AI_ATTACK_THRESHOLD = 3;
-const AI_OFFENSIVE_COOLDOWN_MS = 75_000;
+const AI_OFFENSIVE_COOLDOWN_MS = 100_000;
+/** Une offensive n'envoie pas toute l'armée d'un coup : les vagues se succèdent. */
+const AI_OFFENSIVE_MAX_ARMIES = 3;
 const AI_DEFENSE_RADIUS = 90;
 const AI_UNIT_WEIGHTS: [UnitType, number][] = [
   ["infantry", 0.5],
@@ -360,6 +364,11 @@ export class WorldSim {
     if (seatId !== house.seatId) {
       this.notice(playerId, "info", `${SEATS[house.seatId].name} est déjà tenu : votre Maison s'installe à ${SEATS[seatId].name}.`);
     }
+    this.notice(
+      playerId,
+      "info",
+      `Les Seigneurs rivaux marcheront sur vous dans ${Math.round(AI_GRACE_MS / 60_000)} minutes : levez vos régiments dès maintenant (touches 1, 2, 3).`,
+    );
     return { ok: true, lord };
   }
 
@@ -1280,16 +1289,29 @@ export class WorldSim {
     return true;
   }
 
-  /** Les ennemis (régiments et Seigneurs) à moins de `radius` de `anchor`. */
+  /**
+   * Les ennemis (régiments et Seigneurs) à moins de `radius` de `anchor` qui menacent vraiment : ils attaquent, assiègent,
+   * poursuivent, ou marchent vers les murs. Un régiment immobile à son poste (le point de ralliement d'un château voisin
+   * peut être à 80 m) n'est pas une menace : sans cela, la garnison de Port-Aurore partait se faire tuer chez Brisemer.
+   */
   private threatsNear(lordId: string, anchor: { x: number; z: number }, radius: number): Threat[] {
     const threats: Threat[] = [];
+    const approaching = (m: { x: number; z: number; moving: boolean; targetX: number; targetZ: number }, distance: number) => {
+      if (!m.moving) return false;
+      const destination = Math.hypot(m.targetX - anchor.x, m.targetZ - anchor.z);
+      return destination < distance && destination <= radius * GARRISON_APPROACH_RATIO;
+    };
     for (const army of Object.values(this.state.armies)) {
-      if (this.areHostile(lordId, army.ownerId) && Math.hypot(army.x - anchor.x, army.z - anchor.z) <= radius) threats.push(army);
+      if (!this.areHostile(lordId, army.ownerId)) continue;
+      const distance = Math.hypot(army.x - anchor.x, army.z - anchor.z);
+      if (distance > radius) continue;
+      if (army.fighting || army.besieging || army.siegeTargetId || army.chaseTargetId || approaching(army, distance)) threats.push(army);
     }
     for (const hero of Object.values(this.state.heroes)) {
-      if (hero.alive && this.areHostile(lordId, hero.ownerId) && Math.hypot(hero.x - anchor.x, hero.z - anchor.z) <= radius) {
-        threats.push({ id: heroTargetId(hero.id), x: hero.x, z: hero.z });
-      }
+      if (!hero.alive || !this.areHostile(lordId, hero.ownerId)) continue;
+      const distance = Math.hypot(hero.x - anchor.x, hero.z - anchor.z);
+      if (distance > radius) continue;
+      if (hero.fighting || approaching(hero, distance)) threats.push({ id: heroTargetId(hero.id), x: hero.x, z: hero.z });
     }
     return threats;
   }
@@ -2234,7 +2256,7 @@ export class WorldSim {
     const home = capital ? SEATS[capital.id] : { x: 0, z: 0 };
     const sorted = [...idle].sort((a, b) => Math.hypot(a.x - home.x, a.z - home.z) - Math.hypot(b.x - home.x, b.z - home.z));
     let launched = 0;
-    for (const army of sorted.slice(1)) {
+    for (const army of sorted.slice(1, 1 + AI_OFFENSIVE_MAX_ARMIES)) {
       const ok = target.kind === "army" ? this.orderChase(army, target.id, true) : this.orderSiege(army, target.id, true);
       if (ok) launched++;
     }

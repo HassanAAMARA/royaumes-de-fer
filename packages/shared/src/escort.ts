@@ -36,5 +36,7 @@ export const ESCORT_FOCUS_GRACE_MS = 3_000;
 
 /** Une garnison intercepte les ennemis qui s'approchent à moins de cette distance de son château. */
 export const GARRISON_ENGAGE_RADIUS = 85;
+/** Un ennemi qui marche n'est une menace que s'il se dirige vers les murs : sa destination est à moins de cette part du rayon. */
+export const GARRISON_APPROACH_RATIO = 0.6;
 /** Elle abandonne la poursuite d'un ennemi qui s'éloigne au-delà de cette distance du château. */
 export const GARRISON_LEASH_RADIUS = 105;
