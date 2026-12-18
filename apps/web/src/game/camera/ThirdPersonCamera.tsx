@@ -6,6 +6,7 @@ import {
   HERO_STEER_TIMEOUT_MS,
   insideCastleWalls,
   riversFrozen,
+  soldierDiscs,
   steerHero,
   STRIKE_SPEED_FACTOR,
 } from "@realms/shared";
@@ -146,10 +147,11 @@ export function ThirdPersonCamera() {
 
     // 3. Prédiction locale, mêmes règles que la simulation (ruées, garde et frappes comprises).
     const frozen = riversFrozen(snapshot.gameTimeMs);
+    const discs = soldierDiscs(Object.values(snapshot.armies), store.playerId ?? undefined);
     const dash = heroControl.dash;
     const dashing = !!dash && now < dash.until;
     if (dash && dashing) {
-      const result = steerHero(heroControl.x, heroControl.z, dash.dx, dash.dz, dash.speed * snapshot.timeScale * delta, frozen);
+      const result = steerHero(heroControl.x, heroControl.z, dash.dx, dash.dz, dash.speed * snapshot.timeScale * delta, frozen, discs);
       heroControl.x = result.x;
       heroControl.z = result.z;
       if (dash.face) heroControl.heading = Math.atan2(dash.dx, dash.dz);
@@ -158,7 +160,7 @@ export function ThirdPersonCamera() {
       const striking = now < heroControl.strikeUntil;
       const factor = heroControl.guarding ? GUARD_SPEED_FACTOR : striking ? STRIKE_SPEED_FACTOR : 1;
       if (length > 0) {
-        const result = steerHero(heroControl.x, heroControl.z, dx, dz, HERO_SPEED * factor * snapshot.timeScale * delta, frozen);
+        const result = steerHero(heroControl.x, heroControl.z, dx, dz, HERO_SPEED * factor * snapshot.timeScale * delta, frozen, discs);
         heroControl.x = result.x;
         heroControl.z = result.z;
         if (!striking) heroControl.heading = Math.atan2(dx, dz);

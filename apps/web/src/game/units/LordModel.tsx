@@ -7,7 +7,7 @@ import * as THREE from "three";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { type GLTF, GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
-import { getSharedCapeTexture } from "@/heraldry/bannerTexture";
+import { createCapeCloth, getCapeClasp, setCapeMotion } from "./capeCloth";
 import { useWorldStore } from "@/stores/worldStore";
 import { SwordTrail } from "../effects/SwordTrail";
 import { animationScale, localPose, onCombatEvent } from "../lord/combatFeel";
@@ -76,8 +76,6 @@ const TRAIL_GOLD = new THREE.Color("#ffd98a");
 const TRAIL_FIRE = new THREE.Color("#ff8a3a");
 const BLADE_AURA_SPRITES = 4;
 
-const CAPE_WIDTH = 0.42;
-const CAPE_HEIGHT = 0.86;
 /** Ancrage de la cape entre les omoplates, dans le repère du torse au repos (mètres). */
 const CAPE_ANCHOR: [number, number, number] = [0, 0.16, -0.17];
 /** Couronne posée sur le heaume, dans le repère de la tête au repos (mètres). */
@@ -370,29 +368,6 @@ function disposeLordRig(rig: LordRig) {
   for (const material of rig.materials) material.dispose();
 }
 
-function createCapeGeometry() {
-  const geometry = new THREE.PlaneGeometry(CAPE_WIDTH, CAPE_HEIGHT, 6, 12).translate(0, -CAPE_HEIGHT / 2, 0);
-  // Face avant tournée vers l'arrière : le blason se lit, non inversé, depuis la caméra d'épaule.
-  geometry.rotateY(Math.PI);
-  geometry.userData.base = Float32Array.from(geometry.attributes.position.array);
-  return geometry;
-}
-
-function waveCape(mesh: THREE.Mesh, t: number, flow: number) {
-  const position = mesh.geometry.attributes.position as THREE.BufferAttribute;
-  const base = mesh.geometry.userData.base as Float32Array;
-  for (let i = 0; i < position.count; i++) {
-    const x0 = base[i * 3];
-    const y0 = base[i * 3 + 1];
-    const v = -y0 / CAPE_HEIGHT;
-    const wave = Math.sin(t * (4 + flow * 4) - v * 4.5 + x0 * 4.6) * (0.03 + 0.09 * flow) * v;
-    const back = v * 0.1 + v * v * (0.18 + 0.55 * flow);
-    position.setXYZ(i, x0 * (1 + 0.25 * v), y0 + flow * v * v * 0.22, -back - wave);
-  }
-  position.needsUpdate = true;
-  mesh.geometry.computeVertexNormals();
-}
-
 export interface LordMotion {
   speed: number;
 }
@@ -420,9 +395,16 @@ export function LordModel({ heroId, house, motion, dying = false }: LordModelPro
   useEffect(() => () => trail.dispose(), [trail]);
   const aura = useRef<(THREE.Sprite | null)[]>([]);
 
-  const capeGeometry = useMemo(() => createCapeGeometry(), []);
-  useEffect(() => () => capeGeometry.dispose(), [capeGeometry]);
-  const cape = useRef<THREE.Mesh>(null);
+  const { primaryColor, secondaryColor, sigil } = house;
+  const cape = useMemo(() => createCapeCloth({ primaryColor, secondaryColor, sigil }), [primaryColor, secondaryColor, sigil]);
+  useEffect(
+    () => () => {
+      cape.geometry.dispose();
+      cape.material.dispose();
+      cape.depth.dispose();
+    },
+    [cape],
+  );
 
   // Éclat de l'armure sous les coups et lors d'une parade parfaite.
   useEffect(
@@ -459,7 +441,7 @@ export function LordModel({ heroId, house, motion, dying = false }: LordModelPro
     rig.mixer.update(scaled);
     const pose = rig.pose;
     twistSpine(rig, pose);
-    if (cape.current) waveCape(cape.current, clock.elapsedTime, dying ? 0 : Math.min(1, speed / HERO_SPEED));
+    setCapeMotion(cape, clock.elapsedTime, dying ? 0 : Math.min(1, speed / HERO_SPEED), delta);
 
     // Éclat de l'armure.
     const now = performance.now();
@@ -492,9 +474,10 @@ export function LordModel({ heroId, house, motion, dying = false }: LordModelPro
     <>
       <primitive object={rig.scene} scale={LORD_MODEL_SCALE} />
       {createPortal(
-        <mesh ref={cape} geometry={capeGeometry} position={CAPE_ANCHOR} castShadow>
-          <meshStandardMaterial map={getSharedCapeTexture(house)} side={THREE.DoubleSide} roughness={0.85} />
-        </mesh>,
+        <group position={CAPE_ANCHOR}>
+          <mesh geometry={cape.geometry} material={cape.material} customDepthMaterial={cape.depth} castShadow frustumCulled={false} />
+          <mesh geometry={getCapeClasp()} material={gold} position={[0, 0.02, -0.02]} castShadow />
+        </group>,
         rig.capeMount,
       )}
       {createPortal(<Crown />, rig.crownMount)}

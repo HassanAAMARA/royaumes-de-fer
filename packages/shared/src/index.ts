@@ -3,6 +3,7 @@ export * from "./combat";
 export * from "./council";
 export * from "./diplomacy";
 export * from "./economy";
+export * from "./formation";
 export * from "./escort";
 export * from "./houses";
 export * from "./lord";

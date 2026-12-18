@@ -1,6 +1,6 @@
 "use client";
 
-import { getNavGrid, mulberry32, WORLD_SIZE } from "@realms/shared";
+import { listForestTrees } from "@realms/shared";
 import { useLoader } from "@react-three/fiber";
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
@@ -15,7 +15,6 @@ import { getTreeTextures } from "./treeTextures";
  */
 
 const PINE_URLS = ["/models/trees/pine-0.glb", "/models/trees/pine-1.glb", "/models/trees/pine-2.glb"];
-const TREE_SPACING = 4.6;
 const noRaycast = () => {};
 
 type Shader = Parameters<THREE.Material["onBeforeCompile"]>[0];
@@ -154,24 +153,14 @@ function pineParts(gltf: GLTF): PinePart[] {
 }
 
 function buildTreeMatrices() {
-  const rng = mulberry32(4242);
-  const nav = getNavGrid();
-  const half = WORLD_SIZE / 2;
   const dummy = new THREE.Object3D();
   const groups: THREE.Matrix4[][] = [[], [], []];
-  for (let x = -half; x < half; x += TREE_SPACING) {
-    for (let z = -half; z < half; z += TREE_SPACING) {
-      const px = x + (rng() - 0.5) * TREE_SPACING * 0.9;
-      const pz = z + (rng() - 0.5) * TREE_SPACING * 0.9;
-      const density = terrain.forestAt(px, pz);
-      if (density <= 0 || rng() > density * 0.85 || !nav.isPassable(px, pz, false)) continue;
-      dummy.position.set(px, terrain.heightAt(px, pz) - 0.15, pz);
-      dummy.rotation.set((rng() - 0.5) * 0.08, rng() * Math.PI * 2, (rng() - 0.5) * 0.08);
-      dummy.scale.setScalar(0.85 + rng() * 0.5);
-      dummy.updateMatrix();
-      const variant = Math.abs((Math.floor(px) * 3) ^ (Math.floor(pz) * 7)) % groups.length;
-      groups[variant].push(dummy.matrix.clone());
-    }
+  for (const tree of listForestTrees()) {
+    dummy.position.set(tree.x, terrain.heightAt(tree.x, tree.z) - 0.15, tree.z);
+    dummy.rotation.set(tree.rotX, tree.rotY, tree.rotZ);
+    dummy.scale.setScalar(tree.scale);
+    dummy.updateMatrix();
+    groups[tree.variant].push(dummy.matrix.clone());
   }
   return groups;
 }

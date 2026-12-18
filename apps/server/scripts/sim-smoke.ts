@@ -6,6 +6,8 @@ import {
   GARRISON_ENGAGE_RADIUS,
   GARRISON_LEASH_RADIUS,
   getNavGrid,
+  soldierDiscs,
+  steerHero,
   getDilemma,
   getProductionPerTick,
   getUnitCost,
@@ -771,7 +773,6 @@ const rich = (sim: WorldSim, lordId: string) => {
 
 /* ---------------- 11. Combat d'action du Seigneur ---------------- */
 {
-  const nav = getNavGrid();
   const stepFor = (sim: WorldSim, ms: number) => {
     const events: WorldEvent[] = [];
     for (let t = 0; t < ms; t += 50) {
@@ -780,13 +781,23 @@ const rich = (sim: WorldSim, lordId: string) => {
     }
     return events;
   };
-  const openLand = (): Point => {
+  const openLand = (sim: WorldSim): Point => {
+    const foe = Object.values(sim.state.armies).find((a) => a.ownerId === aiLordId("crown"));
+    if (!foe) throw new Error("aucune clairière");
+    // Le cône à hauteur d'homme fait 9 à 17 m, et le recul de la charge allonge l'écart.
+    // La clairière laisse passer l'esquive, l'estocade et la ruée, et arrête le régiment percuté.
+    const discsAt = (x: number, z: number) =>
+      soldierDiscs([{ x, z, heading: foe.heading, unit: foe.unit, count: foe.count, ownerId: foe.ownerId }], "p1");
     for (let x = -160; x <= 160; x += 10) {
       for (let z = -160; z <= 160; z += 10) {
         if (Object.values(SEATS).some((s) => Math.hypot(s.x - x, s.z - z) < 100)) continue;
-        let free = true;
-        for (let k = 0; k < 16 && free; k++) free = nav.isPassable(x + Math.cos(k * 0.39) * 32, z + Math.sin(k * 0.39) * 32, false);
-        if (free && nav.isPassable(x, z, false)) return [x, z];
+        const east = steerHero(x, z, 1, 0, 7, false);
+        if (east.x - x < 6.9 || Math.abs(east.z - z) > 0.4) continue;
+        const rush = steerHero(x, z, 0, 1, 15.5, false, discsAt(x, z + 18));
+        if (rush.z - z < 10) continue;
+        const knocked = steerHero(x, z + 18, 0, 1, 2.2, false);
+        const thrust = steerHero(x, z + 4, 0, 1, 2.5, false);
+        if (knocked.z - rush.z < 6 && thrust.z - (z + 4) > 2) return [x, z];
       }
     }
     throw new Error("aucune clairière");
@@ -796,7 +807,7 @@ const rich = (sim: WorldSim, lordId: string) => {
     const sim = new WorldSim({ allowTimeScale: true });
     sim.addPlayer("p1", houseFor("north"));
     if (rival) sim.addPlayer("p2", houseFor("east"));
-    const spot = openLand();
+    const spot = openLand(sim);
     sim.debugPlaceHero("p1", ...spot);
     const hero = sim.state.heroes.p1;
     hero.heading = 0;

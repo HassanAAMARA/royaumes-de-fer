@@ -34,41 +34,100 @@ export function createBannerTexture({ primaryColor, secondaryColor, sigil }: Her
   return texture;
 }
 
-/** Texture de cape (portrait) : fond principal, orle et franges de la secondaire, meuble au dos. */
+function capeRandom(seed: number) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Texture de cape (laine) : drap de la couleur principale, trame visible, col plus sombre,
+ * galon cousu de la secondaire, franges et meuble. L'envers est assombri dans le shader.
+ */
 export function createCapeTexture({ primaryColor, secondaryColor, sigil }: Heraldry) {
-  const width = 256;
-  const height = 384;
+  const width = 512;
+  const height = 768;
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("Canvas 2D indisponible");
+  const random = capeRandom(width * 13 + primaryColor.length * 17 + secondaryColor.charCodeAt(1));
 
-  const fabric = ctx.createLinearGradient(0, 0, width, 0);
-  fabric.addColorStop(0, "rgba(0,0,0,0.28)");
-  fabric.addColorStop(0.5, "rgba(255,255,255,0.06)");
-  fabric.addColorStop(1, "rgba(0,0,0,0.28)");
   ctx.fillStyle = primaryColor;
   ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = fabric;
+
+  // Chute de lumière : les bords et le col sont plus sombres, le milieu du dos accroche le jour.
+  const falloff = ctx.createLinearGradient(0, 0, width, 0);
+  falloff.addColorStop(0, "rgba(0,0,0,0.38)");
+  falloff.addColorStop(0.5, "rgba(255,255,255,0.05)");
+  falloff.addColorStop(1, "rgba(0,0,0,0.38)");
+  ctx.fillStyle = falloff;
   ctx.fillRect(0, 0, width, height);
+  const collar = ctx.createLinearGradient(0, 0, 0, 90);
+  collar.addColorStop(0, "rgba(0,0,0,0.4)");
+  collar.addColorStop(1, "rgba(0,0,0,0)");
+  ctx.fillStyle = collar;
+  ctx.fillRect(0, 0, width, 90);
 
+  // Trame de laine : fils de chaîne et de trame, plus quelques duvets.
+  ctx.lineWidth = 1;
+  for (let x = 0; x < width; x += 3) {
+    ctx.strokeStyle = random() < 0.5 ? "rgba(0,0,0,0.09)" : "rgba(255,255,255,0.04)";
+    ctx.beginPath();
+    ctx.moveTo(x + 0.5, 0);
+    ctx.lineTo(x + 0.5, height);
+    ctx.stroke();
+  }
+  for (let y = 0; y < height; y += 3) {
+    ctx.strokeStyle = random() < 0.5 ? "rgba(0,0,0,0.07)" : "rgba(255,255,255,0.035)";
+    ctx.beginPath();
+    ctx.moveTo(0, y + 0.5);
+    ctx.lineTo(width, y + 0.5);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 1400; i++) {
+    ctx.fillStyle = random() < 0.55 ? "rgba(0,0,0,0.08)" : "rgba(255,255,255,0.05)";
+    ctx.fillRect(random() * width, random() * height, 1 + random() * 4, 1 + random() * 2);
+  }
+
+  // Galon de la couleur secondaire, avec une couture en pointillés.
   ctx.fillStyle = secondaryColor;
-  ctx.fillRect(0, 0, 12, height);
-  ctx.fillRect(width - 12, 0, 12, height);
-  ctx.fillRect(0, height - 26, width, 14);
-  for (let x = 6; x < width; x += 14) ctx.fillRect(x, height - 12, 6, 12);
+  ctx.fillRect(0, 0, 16, height);
+  ctx.fillRect(width - 16, 0, 16, height);
+  ctx.fillRect(0, height - 36, width, 16);
+  ctx.strokeStyle = "rgba(20,12,4,0.6)";
+  ctx.lineWidth = 1.5;
+  ctx.setLineDash([8, 6]);
+  ctx.strokeRect(10, 8, width - 20, height - 46);
+  ctx.setLineDash([]);
 
-  const size = 150;
+  // Franges sous l'ourlet.
+  for (let x = 8; x < width - 4; x += 10) {
+    const length = 14 + random() * 8;
+    ctx.fillStyle = secondaryColor;
+    ctx.fillRect(x, height - 22, 5, length);
+    ctx.fillStyle = "rgba(0,0,0,0.28)";
+    ctx.fillRect(x + 3, height - 20, 2, length - 2);
+  }
+
+  const size = 250;
   ctx.save();
-  ctx.translate(width / 2 - size / 2, height * 0.42 - size / 2);
+  ctx.translate(width / 2 - size / 2, height * 0.4 - size / 2);
   ctx.scale(size / 100, size / 100);
+  ctx.shadowColor = "rgba(0,0,0,0.35)";
+  ctx.shadowBlur = 6;
+  ctx.fillStyle = secondaryColor;
   ctx.fill(new Path2D(SIGIL_PATHS[sigil]), "evenodd");
   ctx.restore();
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
+  texture.anisotropy = 8;
   return texture;
 }
 

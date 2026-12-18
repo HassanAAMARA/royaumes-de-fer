@@ -1,6 +1,8 @@
 import { SEAT_IDS } from "../houses";
 import { MAP_PLAYABLE_RADIUS, SEATS } from "../map";
 import { getNavGrid } from "../terrain/navigation";
+import { forestBlocks } from "../terrain/trees";
+import type { SoldierDisc } from "../formation";
 
 /** Pas maximal entre deux tests de praticabilité : une rivière étroite ne peut pas être sautée. */
 const SUBSTEP = 0.75;
@@ -39,12 +41,38 @@ function walkable(x: number, z: number, frozen: boolean) {
   return !insideCastleWalls(x, z);
 }
 
+/** Vrai si le pas entre dans un soldat. Déjà au contact, le Seigneur peut s'en écarter. */
+function soldierBlocks(x: number, z: number, fromX: number, fromZ: number, discs: readonly SoldierDisc[]) {
+  for (let i = 0; i < discs.length; i++) {
+    const disc = discs[i];
+    const dx = x - disc.x;
+    const dz = z - disc.z;
+    const reach = disc.radius * disc.radius;
+    if (dx * dx + dz * dz >= reach) continue;
+    const ox = fromX - disc.x;
+    const oz = fromZ - disc.z;
+    if (ox * ox + oz * oz < reach && dx * dx + dz * dz >= ox * ox + oz * oz - 1e-6) continue;
+    return true;
+  }
+  return false;
+}
+
 /**
  * Déplacement direct (vue incarnée) le long de (dx, dz) normalisé, sur `distance` unités.
- * Au contact de l'eau, le Seigneur glisse le long de la berge au lieu de s'arrêter net.
+ * Au contact de l'eau, d'un tronc ou d'un soldat, le Seigneur glisse le long de l'obstacle.
  * Partagé par la simulation et la prédiction côté client : mêmes règles, mêmes résultats.
  */
-export function steerHero(x: number, z: number, dx: number, dz: number, distance: number, frozen: boolean): SteerResult {
+export function steerHero(
+  x: number,
+  z: number,
+  dx: number,
+  dz: number,
+  distance: number,
+  frozen: boolean,
+  discs: readonly SoldierDisc[] = [],
+): SteerResult {
+  const free = (nx: number, nz: number, fromX: number, fromZ: number) =>
+    walkable(nx, nz, frozen) && !forestBlocks(nx, nz, fromX, fromZ) && !soldierBlocks(nx, nz, fromX, fromZ, discs);
   let moved = false;
   let remaining = distance;
   while (remaining > 1e-6) {
@@ -52,14 +80,14 @@ export function steerHero(x: number, z: number, dx: number, dz: number, distance
     remaining -= step;
     const nx = x + dx * step;
     const nz = z + dz * step;
-    if (walkable(nx, nz, frozen)) {
+    if (free(nx, nz, x, z)) {
       x = nx;
       z = nz;
       moved = true;
-    } else if (Math.abs(dx) > 0.2 && walkable(nx, z, frozen)) {
+    } else if (Math.abs(dx) > 0.2 && free(nx, z, x, z)) {
       x = nx;
       moved = true;
-    } else if (Math.abs(dz) > 0.2 && walkable(x, nz, frozen)) {
+    } else if (Math.abs(dz) > 0.2 && free(x, nz, x, z)) {
       z = nz;
       moved = true;
     } else {

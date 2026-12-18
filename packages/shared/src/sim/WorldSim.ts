@@ -152,6 +152,7 @@ import {
   type WorldEvent,
   type WorldSnapshot,
 } from "../world";
+import { soldierDiscs } from "../formation";
 import { steerHero } from "./heroMotion";
 
 const MAX_TIME_SCALE = 60;
@@ -1646,6 +1647,50 @@ export class WorldSim {
     }
   }
 
+  /**
+   * Marche ordonnée du Seigneur : même glissement que la vue incarnée,
+   * pour ne pas traverser un sapin ou un régiment entre deux points de passage.
+   */
+  private followHeroPath(hero: Hero, path: Point[], budget: number, discs: ReturnType<typeof soldierDiscs>) {
+    while (budget > 0 && path.length > 0) {
+      const [wx, wz] = path[0];
+      const dx = wx - hero.x;
+      const dz = wz - hero.z;
+      const distance = Math.hypot(dx, dz);
+      if (distance < 0.4) {
+        path.shift();
+        continue;
+      }
+      hero.heading = Math.atan2(dx, dz);
+      const step = Math.min(budget, distance);
+      let result = steerHero(hero.x, hero.z, dx / distance, dz / distance, step, this.frozen, discs);
+      let advanced = Math.hypot(result.x - hero.x, result.z - hero.z);
+      // Un tronc ou un régiment barre la ligne : on tente de le contourner avant d'abandonner le point.
+      if (advanced < step * 0.25) {
+        const aim = Math.atan2(dx, dz);
+        for (const sign of [1, -1]) {
+          const side = aim + sign * 1.15;
+          const around = steerHero(hero.x, hero.z, Math.sin(side), Math.cos(side), step, this.frozen, discs);
+          const gained = Math.hypot(around.x - hero.x, around.z - hero.z);
+          if (gained > advanced) {
+            result = around;
+            advanced = gained;
+          }
+          if (advanced >= step * 0.25) break;
+        }
+      }
+      if (advanced < 0.05) {
+        path.shift();
+        continue;
+      }
+      hero.x = result.x;
+      hero.z = result.z;
+      hero.targetX = result.x;
+      hero.targetZ = result.z;
+      budget -= advanced;
+    }
+  }
+
   /** Avance le long des points de passage (consommés au fur et à mesure). */
   private followPath(mover: Mover, path: Point[], budget: number) {
     while (budget > 0 && path.length > 0) {
@@ -1670,7 +1715,9 @@ export class WorldSim {
   private moveHeroes(dtMs: number) {
     if (dtMs <= 0) return;
     const now = this.state.gameTimeMs;
+    const armies = Object.values(this.state.armies);
     for (const hero of Object.values(this.state.heroes)) {
+      const discs = soldierDiscs(armies, hero.ownerId);
       if (!hero.alive) continue;
       const c = this.combat.get(hero.id);
       if (c && now - c.lastActionMs >= STAMINA_REGEN_DELAY_MS && !hero.guarding) {
@@ -1682,7 +1729,7 @@ export class WorldSim {
       if (c && move) {
         const dt = Math.min(dtMs, move.untilMs - now);
         if (dt > 0) {
-          const result = steerHero(hero.x, hero.z, move.dx, move.dz, (move.speed * dt) / 1000, this.frozen);
+          const result = steerHero(hero.x, hero.z, move.dx, move.dz, (move.speed * dt) / 1000, this.frozen, discs);
           Object.assign(hero, { x: result.x, z: result.z, targetX: result.x, targetZ: result.z, moving: true });
           if (move.face) hero.heading = Math.atan2(move.dx, move.dz);
         }
@@ -1703,7 +1750,7 @@ export class WorldSim {
       const steer = this.steering.get(hero.id);
       if (steer && steer.untilMs < now) this.steering.delete(hero.id);
       if (steer && steer.untilMs >= now) {
-        const result = steerHero(hero.x, hero.z, steer.dx, steer.dz, budget, this.frozen);
+        const result = steerHero(hero.x, hero.z, steer.dx, steer.dz, budget, this.frozen, discs);
         Object.assign(hero, { x: result.x, z: result.z, targetX: result.x, targetZ: result.z, moving: true });
         // Pendant une frappe, le Seigneur garde la direction du coup.
         if (factor === 1) hero.heading = Math.atan2(steer.dx, steer.dz);
@@ -1716,7 +1763,7 @@ export class WorldSim {
         hero.moving = false;
         continue;
       }
-      this.followPath(hero, path, budget);
+      this.followHeroPath(hero, path, budget, discs);
       if (path.length === 0) {
         this.paths.delete(key);
         hero.moving = false;
