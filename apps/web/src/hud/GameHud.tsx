@@ -1,6 +1,6 @@
 "use client";
 
-import { castlesOf, getProductionPerTick, getSeasonState, getUpkeepPerTick, UNIT_TYPES } from "@realms/shared";
+import { castlesOf, getProductionPerTick, getSeasonState, getUpkeepPerTick, UNIT_TYPES, upkeepMultiplier } from "@realms/shared";
 import { useEffect } from "react";
 import { focusMyCastle } from "@/game/camera/focusHome";
 import { toggleEscort } from "@/game/lord/escort";
@@ -28,7 +28,7 @@ export function GameHud() {
   const me = useWorldStore(selectMe);
   const gameTimeMs = useWorldStore(selectGameTime);
   const embodied = useWorldStore((s) => s.cameraMode === "embodied");
-  const upkeepPerTick = useWorldStore((s) => getUpkeepPerTick(armiesOf(s.snapshot, s.playerId)));
+  const upkeepPerTick = useWorldStore((s) => getUpkeepPerTick(armiesOf(s.snapshot, s.playerId))) * upkeepMultiplier(gameTimeMs);
   const castleCount = useWorldStore((s) => (s.snapshot && s.playerId ? castlesOf(s.snapshot.castles, s.playerId).length : 0));
   const hidden = useSettingsStore((s) => s.hudHidden);
   const toggleHud = useSettingsStore((s) => s.toggleHud);

@@ -1,9 +1,7 @@
 import {
   CAPTURE_HP_RATIO,
-  CASTLE_DEFENSE_PER_TICK,
   CASTLE_MAX_HP,
   CASTLE_RADIUS,
-  CASTLE_REGEN_PER_TICK,
   castleTargetId,
   HEIR_RESOURCE_RATIO,
   SIEGE_RATE,
@@ -89,7 +87,6 @@ import {
   GARRISON_APPROACH_RATIO,
   GARRISON_ENGAGE_RADIUS,
   GARRISON_LEASH_RADIUS,
-  MAX_ESCORT_ARMIES,
   type ArmyRole,
 } from "../escort";
 import { getPresetHouseForSeat, SEAT_IDS, type House, type SeatId } from "../houses";
@@ -111,6 +108,27 @@ import {
   siegeDamageMultiplier,
 } from "../lord";
 import { clampToMap, rallyPoint, SEATS, seatFacing } from "../map";
+import {
+  BLACK_IRON_COMBO_BONUS,
+  castleDefensePerTick,
+  castleMaxHp,
+  castleRegenPerTick,
+  FORGE_ATTACK_BONUS,
+  hasRelic,
+  isSuddenDeath,
+  maxEscortArmies,
+  NO_UPGRADES,
+  NORTH_CLOAK_DAMAGE_REDUCTION,
+  reinforceCost,
+  RELIC_IDS,
+  SUDDEN_DEATH_AI_COOLDOWN_MS,
+  SUDDEN_DEATH_SIEGE_BONUS,
+  UPGRADES,
+  upgradeCost,
+  upkeepMultiplier,
+  type RelicSource,
+  type UpgradeId,
+} from "../progression";
 import { RESOURCE_IDS, STARTING_RESOURCES, TICK_MS } from "../resources";
 import {
   MAP_EVENT_AI_MAX_DISTANCE,
@@ -340,6 +358,9 @@ export class WorldSim {
   private mapEventEnvoyId = "";
   /** Fin du malus de duel de chaque château (clé : siège). */
   private readonly duelBonusUntil = new Map<string, number>();
+  /** Tirage des reliques, isolé lui aussi. */
+  private relicRandom: () => number;
+  private suddenDeathAnnounced = false;
 
   constructor(private readonly options: WorldSimOptions = {}) {
     const seed = options.seed ?? 0x5eed;
@@ -347,6 +368,7 @@ export class WorldSim {
     this.councilRandom = createRandom(seed ^ 0xc0c0a);
     this.combatRandom = createRandom(seed ^ 0xb10de);
     this.mapEventRandom = createRandom(seed ^ 0xe7e47);
+    this.relicRandom = createRandom(seed ^ 0x7e11c);
     for (const seatId of SEAT_IDS) {
       const lord = this.createAiLord(seatId);
       this.state.castles[seatId] = { id: seatId, ownerId: lord.id, hp: CASTLE_MAX_HP, maxHp: CASTLE_MAX_HP, besieged: false };
@@ -384,9 +406,11 @@ export class WorldSim {
       nextCouncilMs: this.state.gameTimeMs + this.councilInterval(),
       swornEnemyId: "",
       swornCastleId: "",
+      upgrades: { ...NO_UPGRADES },
+      relics: [],
     };
     this.state.lords[playerId] = lord;
-    Object.assign(castle, { ownerId: playerId, hp: castle.maxHp, besieged: false });
+    Object.assign(castle, { ownerId: playerId, maxHp: castleMaxHp(0), hp: castleMaxHp(0), besieged: false });
     if (castlesOf(this.state.castles, previousOwner).length === 0) this.removeLord(previousOwner);
     this.spawnArmy(playerId, "infantry");
     this.spawnHero(lord);
@@ -413,7 +437,8 @@ export class WorldSim {
     for (const castle of owned) {
       const aiId = aiLordId(castle.id);
       const existing = this.state.lords[aiId];
-      Object.assign(castle, { ownerId: aiId, hp: castle.maxHp, besieged: false });
+      const maxHp = castleMaxHp(existing?.upgrades.walls ?? 0);
+      Object.assign(castle, { ownerId: aiId, maxHp, hp: maxHp, besieged: false });
       if (!existing) {
         const restored = this.createAiLord(castle.id);
         this.spawnGarrison(aiId);
@@ -477,7 +502,61 @@ export class WorldSim {
         return this.steerHeroCommand(lord, command.dx, command.dz);
       case "councilChoice":
         return this.resolveCouncil(lord, command.councilId, command.choice);
+      case "buyUpgrade":
+        return this.buyUpgrade(lord, command.upgrade);
+      case "reinforce":
+        return this.reinforce(lord, command.armyId);
     }
+  }
+
+  /* ------------------------------ Château et reliques ------------------------------ */
+
+  private buyUpgrade(lord: Lord, id: UpgradeId) {
+    const castles = castlesOf(this.state.castles, lord.id);
+    if (castles.length === 0) return this.notice(lord.id, "error", "Il faut tenir un château pour y bâtir.");
+    const level = lord.upgrades[id];
+    const cost = upgradeCost(id, level);
+    if (!cost) return this.notice(lord.id, "info", `${UPGRADES[id].label} : déjà au niveau maximum.`);
+    const missing = findMissingResource(lord.resources, cost);
+    if (missing) return this.notice(lord.id, "error", `Il vous manque ${missing} pour ${UPGRADES[id].label} niveau ${level + 1}.`);
+    lord.resources = subtractCost(lord.resources, cost);
+    lord.upgrades = { ...lord.upgrades, [id]: level + 1 };
+    if (id === "walls") for (const castle of castles) this.raiseWalls(castle);
+    this.events.push({ type: "upgradeBought", lordId: lord.id, upgrade: id, level: level + 1 });
+  }
+
+  /** Les PV max suivent les Remparts du maître des lieux ; un gain de niveau s'ajoute aussitôt aux PV. */
+  private raiseWalls(castle: Castle) {
+    const maxHp = castleMaxHp(this.wallsOf(castle.ownerId));
+    castle.hp = Math.min(maxHp, castle.hp + Math.max(0, maxHp - castle.maxHp));
+    castle.maxHp = maxHp;
+  }
+
+  private wallsOf(lordId: string) {
+    return this.state.lords[lordId]?.upgrades.walls ?? 0;
+  }
+
+  private reinforce(lord: Lord, armyId: string) {
+    const army = this.ownArmy(lord, armyId);
+    if (!army) return;
+    if (army.fighting) return this.notice(lord.id, "error", "Impossible d'envoyer des renforts à un régiment au combat.");
+    const cost = reinforceCost(army.unit, army.count, lord.upgrades.barracks);
+    if (!cost.gold && !cost.food) return this.notice(lord.id, "info", "Ce régiment est déjà au complet.");
+    const missing = findMissingResource(lord.resources, cost);
+    if (missing) return this.notice(lord.id, "error", `Il vous manque ${missing} pour ces renforts.`);
+    lord.resources = subtractCost(lord.resources, cost);
+    army.count = UNITS[army.unit].size;
+    this.notice(lord.id, "success", `Renforts arrivés : ${UNITS[army.unit].label} au complet (${UNITS[army.unit].size} soldats).`);
+  }
+
+  /** Trésor Contesté ou duel aux portes : le Seigneur d'un joueur gagne une relique qu'il n'a pas encore. */
+  private grantRelic(lord: Lord, source: RelicSource) {
+    if (lord.kind !== "player") return;
+    const available = RELIC_IDS.filter((id) => !lord.relics.includes(id));
+    if (available.length === 0) return;
+    const relic = available[Math.floor(this.relicRandom() * available.length)];
+    lord.relics = [...lord.relics, relic];
+    this.events.push({ type: "relicFound", lordId: lord.id, relic, source });
   }
 
   /* ------------------------------ Seigneur incarné ------------------------------ */
@@ -929,7 +1008,8 @@ export class WorldSim {
   private resolveStrike(hero: Hero, c: HeroCombat, strike: PendingStrike, now: number) {
     if (strike.kind === "execute") return this.resolveExecute(hero, strike, now);
     const spec = STRIKES[strike.kind];
-    const multiplier = this.attackMultiplier(hero, now);
+    const blade = strike.kind.startsWith("light") && hasRelic(this.state.lords[hero.ownerId], "blackIronBlade");
+    const multiplier = this.attackMultiplier(hero, now) * (blade ? 1 + BLACK_IRON_COMBO_BONUS : 1);
     const hits: StrikeHit[] = [];
 
     for (const army of Object.values(this.state.armies)) {
@@ -983,7 +1063,7 @@ export class WorldSim {
       this.destroyArmy(army, hero.ownerId);
     } else {
       const foe = this.state.heroes[target.id.slice("hero:".length)];
-      const result = this.damageHero(foe, foe.hp, hero.ownerId, heroTargetId(hero.id), true, true);
+      const result = this.damageHero(foe, foe.hp, hero.ownerId, heroTargetId(hero.id), true, true, true);
       if (result.dodged) return;
       hit = { id: target.id, x: foe.x, z: foe.z, damage: result.damage, crit: true, blocked: false };
     }
@@ -997,12 +1077,22 @@ export class WorldSim {
   /**
    * Dégâts reçus par un Seigneur : esquive (invulnérable), garde (réduits), parade parfaite (aucun, l'attaquant est
    * étourdi) ou garde brisée par une frappe lourde. `attackerId` : régiment ou « hero:<id> ».
+   * `lethal` : coup de grâce, qu'aucune relique n'amortit.
    */
-  private damageHero(target: Hero, damage: number, killerId: string, attackerId: string, breaksGuard: boolean, react: boolean): HeroDamageResult {
+  private damageHero(
+    target: Hero,
+    damage: number,
+    killerId: string,
+    attackerId: string,
+    breaksGuard: boolean,
+    react: boolean,
+    lethal = false,
+  ): HeroDamageResult {
     const c = this.combatOf(target);
     const now = this.state.gameTimeMs;
     const result: HeroDamageResult = { damage: 0, blocked: false, parried: false, dodged: false };
     if (c.invulnerableUntilMs > now) return { ...result, dodged: true };
+    if (!lethal && hasRelic(this.state.lords[target.ownerId], "northCloak")) damage *= 1 - NORTH_CLOAK_DAMAGE_REDUCTION;
 
     if (target.guarding) {
       if (breaksGuard) {
@@ -1164,8 +1254,9 @@ export class WorldSim {
     if (role === "garrison") return this.sendToPost(lord, army);
     if (army.role === "escort") return;
     if (!this.livingHero(lord)) return this.notice(lord.id, "error", "Votre Seigneur est tombé : nul ne peut le suivre pour l'instant.");
-    if (this.escortsOf(lord.id).length >= MAX_ESCORT_ARMIES) {
-      return this.notice(lord.id, "error", `La suite du Seigneur est au complet (${MAX_ESCORT_ARMIES} régiments) : renvoyez-en un au château d'abord.`);
+    const max = maxEscortArmies(lord);
+    if (this.escortsOf(lord.id).length >= max) {
+      return this.notice(lord.id, "error", `La suite du Seigneur est au complet (${max} régiments) : renvoyez-en un au château d'abord.`);
     }
     this.enlist(army);
     this.notice(lord.id, "success", `${UNITS[army.unit].label} : le régiment suit désormais le Seigneur.`);
@@ -1208,8 +1299,9 @@ export class WorldSim {
   private callEscort(lord: Lord) {
     const hero = this.livingHero(lord);
     if (!hero) return this.notice(lord.id, "error", "Votre Seigneur est tombé : nul ne peut le suivre pour l'instant.");
-    const room = MAX_ESCORT_ARMIES - this.escortsOf(lord.id).length;
-    if (room <= 0) return this.notice(lord.id, "info", `La suite du Seigneur est déjà au complet (${MAX_ESCORT_ARMIES} régiments).`);
+    const max = maxEscortArmies(lord);
+    const room = max - this.escortsOf(lord.id).length;
+    if (room <= 0) return this.notice(lord.id, "info", `La suite du Seigneur est déjà au complet (${max} régiments).`);
     const near = this.armiesOf(lord.id)
       .filter((a) => a.role !== "escort" && Math.hypot(a.x - hero.x, a.z - hero.z) <= ESCORT_CALL_RADIUS)
       .sort((a, b) => Math.hypot(a.x - hero.x, a.z - hero.z) - Math.hypot(b.x - hero.x, b.z - hero.z));
@@ -1775,6 +1867,10 @@ export class WorldSim {
     const { season } = getSeasonState(now);
     this.updateFreeze(now);
     this.expireProposals(now);
+    if (!this.suddenDeathAnnounced && isSuddenDeath(now)) {
+      this.suddenDeathAnnounced = true;
+      this.events.push({ type: "suddenDeath" });
+    }
     for (const lord of Object.values(this.state.lords)) {
       this.runEconomy(lord, season);
       this.runCouncil(lord, now);
@@ -1823,7 +1919,7 @@ export class WorldSim {
     const unrest = lord.unrestUntilMs > this.state.gameTimeMs;
     const resources = addResources(lord.resources, getProductionPerTick(lord.house, season, castleCount, { unrest }));
     const armies = this.armiesOf(lord.id);
-    resources.food -= getUpkeepPerTick(armies);
+    resources.food -= getUpkeepPerTick(armies) * upkeepMultiplier(this.state.gameTimeMs);
 
     if (resources.food >= 0) {
       lord.resources = resources;
@@ -1964,7 +2060,7 @@ export class WorldSim {
       byLord.set(attacker.ownerId, (byLord.get(attacker.ownerId) ?? 0) + attacker.count * def.siege * multiplier * ruthless * SIEGE_RATE);
       siegeDamage.set(castle.id, byLord);
       // La garnison riposte depuis les remparts.
-      hit(attacker.id, (CASTLE_DEFENSE_PER_TICK * (0.4 + 0.6 * (castle.hp / castle.maxHp))) / def.defense, castle.ownerId);
+      hit(attacker.id, (castleDefensePerTick(this.wallsOf(castle.ownerId)) * (0.4 + 0.6 * (castle.hp / castle.maxHp))) / def.defense, castle.ownerId);
     }
 
     // Deux Seigneurs à portée d'épée se frappent l'un l'autre, avant les soldats.
@@ -2014,7 +2110,7 @@ export class WorldSim {
           const ruthless = siegeDamageMultiplier(this.state.lords[hero.ownerId]?.house);
           byLord.set(hero.ownerId, (byLord.get(hero.ownerId) ?? 0) + HERO_SIEGE_DAMAGE_PER_TICK * this.attackMultiplier(hero, now) * ruthless);
           siegeDamage.set(castle.id, byLord);
-          record(heroHits, hero.id, (CASTLE_DEFENSE_PER_TICK * (0.4 + 0.6 * (castle.hp / castle.maxHp))) / HERO_DEFENSE, castle.ownerId);
+          record(heroHits, hero.id, (castleDefensePerTick(this.wallsOf(castle.ownerId)) * (0.4 + 0.6 * (castle.hp / castle.maxHp))) / HERO_DEFENSE, castle.ownerId);
           continue;
         }
       }
@@ -2040,11 +2136,12 @@ export class WorldSim {
       if (hero.alive) this.damageHero(hero, entry.damage, entry.killerId, entry.sourceId, false, false);
     }
 
+    const siegeFactor = isSuddenDeath(now) ? 1 + SUDDEN_DEATH_SIEGE_BONUS : 1;
     for (const castle of Object.values(this.state.castles)) {
       const byLord = siegeDamage.get(castle.id);
       if (!byLord) {
         castle.besieged = false;
-        castle.hp = Math.min(castle.maxHp, castle.hp + CASTLE_REGEN_PER_TICK);
+        castle.hp = Math.min(castle.maxHp, castle.hp + castleRegenPerTick(this.wallsOf(castle.ownerId)));
         continue;
       }
       let total = 0;
@@ -2059,14 +2156,15 @@ export class WorldSim {
       }
       if (!castle.besieged) this.events.push({ type: "siegeStarted", castleId: castle.id, attackerId: leader, ownerId: castle.ownerId });
       castle.besieged = true;
-      castle.hp -= total;
+      castle.hp -= total * siegeFactor;
       if (castle.hp <= 0) this.captureCastle(castle, leader);
     }
   }
 
   private captureCastle(castle: Castle, conquerorId: string) {
     const previousId = castle.ownerId;
-    Object.assign(castle, { ownerId: conquerorId, hp: castle.maxHp * CAPTURE_HP_RATIO, besieged: false });
+    const maxHp = castleMaxHp(this.wallsOf(conquerorId));
+    Object.assign(castle, { ownerId: conquerorId, maxHp, hp: maxHp * CAPTURE_HP_RATIO, besieged: false });
     this.events.push({ type: "castleCaptured", castleId: castle.id, fromId: previousId, toId: conquerorId });
 
     for (const army of Object.values(this.state.armies)) {
@@ -2340,6 +2438,7 @@ export class WorldSim {
       food: event.food,
       steel: event.steel,
     });
+    if (event.kind === "treasure") this.grantRelic(winner, "treasure");
   }
 
   /* ------------------------------- Vendetta ------------------------------- */
@@ -2389,6 +2488,7 @@ export class WorldSim {
     target.hp -= damage;
     this.duelBonusUntil.set(target.id, now + SIEGE_DUEL_COOLDOWN_MS);
     this.events.push({ type: "siegeDuelWon", lordId: winnerId, loserId: loser.id, castleId: target.id, damage });
+    this.grantRelic(winner, "duel");
   }
 
   /* ------------------------------ Seigneurs IA ------------------------------ */
@@ -2414,7 +2514,7 @@ export class WorldSim {
         if (this.armiesOf(lord.id).length >= AI_ATTACK_THRESHOLD && idle.length >= 2) {
           const target = this.chooseAiTarget(lord);
           if (target) {
-            brain.nextOffensiveMs = now + AI_OFFENSIVE_COOLDOWN_MS;
+            brain.nextOffensiveMs = now + (isSuddenDeath(now) ? SUDDEN_DEATH_AI_COOLDOWN_MS : AI_OFFENSIVE_COOLDOWN_MS);
             this.launchOffensive(lord, idle, target);
           }
         }
@@ -2537,13 +2637,14 @@ export class WorldSim {
     return bestCastle ? { kind: "castle", id: bestCastle.id, lordId: bestCastle.ownerId } : null;
   }
 
-  /** Tous les régiments au repos partent, sauf une garnison laissée au château. */
+  /** Une vague de régiments au repos part, sauf une garnison laissée au château ; sans plafond pendant l'Assaut Final. */
   private launchOffensive(lord: Lord, idle: Army[], target: AiTarget) {
     const capital = capitalOf(this.state, lord);
     const home = capital ? SEATS[capital.id] : { x: 0, z: 0 };
     const sorted = [...idle].sort((a, b) => Math.hypot(a.x - home.x, a.z - home.z) - Math.hypot(b.x - home.x, b.z - home.z));
+    const cap = isSuddenDeath(this.state.gameTimeMs) ? sorted.length : AI_OFFENSIVE_MAX_ARMIES;
     let launched = 0;
-    for (const army of sorted.slice(1, 1 + AI_OFFENSIVE_MAX_ARMIES)) {
+    for (const army of sorted.slice(1, 1 + cap)) {
       const ok = target.kind === "army" ? this.orderChase(army, target.id, true) : this.orderSiege(army, target.id, true);
       if (ok) launched++;
     }
@@ -2557,10 +2658,11 @@ export class WorldSim {
     return findTreatyBetween(this.state.treaties, a, b)?.status !== "active";
   }
 
-  /** Furie du traître, Ferveur du Conseil et aura du Seigneur s'additionnent. */
+  /** Furie du traître, Ferveur du Conseil, aura du Seigneur et Forge (régiments seulement) s'additionnent. */
   private attackMultiplier(unit: { id: string; ownerId: string; x: number; z: number }, now: number) {
     const lord = this.state.lords[unit.ownerId];
     let multiplier = 1;
+    if (lord && this.state.armies[unit.id]) multiplier += FORGE_ATTACK_BONUS * lord.upgrades.forge;
     if ((this.inspired.get(unit.id) ?? 0) > now) multiplier += EXECUTE_INSPIRE_BONUS;
     if (lord && lord.frenzyUntilMs > now) multiplier += BETRAYAL_ATTACK_BONUS;
     if (lord && lord.fervorUntilMs > now) multiplier += FERVOR_ATTACK_BONUS;
@@ -2606,6 +2708,8 @@ export class WorldSim {
       nextCouncilMs: 0,
       swornEnemyId: "",
       swornCastleId: "",
+      upgrades: { ...NO_UPGRADES },
+      relics: [],
     };
     this.state.lords[id] = lord;
     return lord;

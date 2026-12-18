@@ -8,6 +8,7 @@ export * from "./escort";
 export * from "./houses";
 export * from "./lord";
 export * from "./map";
+export * from "./progression";
 export * from "./resources";
 export * from "./scenarios";
 export * from "./seasons";

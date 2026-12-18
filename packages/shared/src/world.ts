@@ -11,6 +11,7 @@ import {
   type LordTraitId,
 } from "./lord";
 import { SEATS } from "./map";
+import { isUpgradeId, type RelicId, type RelicSource, type UpgradeId, type UpgradeLevels } from "./progression";
 import type { ResourceAmounts } from "./resources";
 import type { MapEventKind, VendettaCause, VendettaHow } from "./scenarios";
 import { UNIT_TYPES, type UnitType } from "./units";
@@ -45,6 +46,10 @@ export interface Lord {
   swornEnemyId: string;
   /** Château perdu à l'origine de la vendetta ("" si elle vient d'un Seigneur tombé). */
   swornCastleId: string;
+  /** Niveaux des améliorations achetées (0 à 3), valables pour tous les châteaux de la Maison. */
+  upgrades: UpgradeLevels;
+  /** Reliques portées par le Seigneur jusqu'à la fin de la partie. */
+  relics: RelicId[];
 }
 
 /** Butin neutre posé sur la carte : le premier Seigneur qui tient la zone 15 s l'empoche. */
@@ -180,7 +185,11 @@ export type Command =
    * (dx, dz) : direction visée ou d'esquive ; targetId : cible verrouillée.
    */
   | { type: "heroAction"; action: HeroActionId; targetId: string; dx: number; dz: number }
-  | { type: "councilChoice"; councilId: string; choice: 0 | 1 };
+  | { type: "councilChoice"; councilId: string; choice: 0 | 1 }
+  /** Achète le niveau suivant d'une amélioration du château. */
+  | { type: "buyUpgrade"; upgrade: UpgradeId }
+  /** Complète immédiatement un régiment entamé (hors combat) contre de l'Or et des Vivres. */
+  | { type: "reinforce"; armyId: string };
 
 /** Cible touchée par une frappe du Seigneur : régiment ou « hero:<id> ». */
 export interface StrikeHit {
@@ -221,7 +230,11 @@ export type WorldEvent =
   | { type: "vendettaSworn"; lordId: string; enemyId: string; cause: VendettaCause; castleId: SeatId | "" }
   | { type: "vendettaAvenged"; lordId: string; enemyId: string; how: VendettaHow; castleId: SeatId | "" }
   /** Duel gagné devant les portes : la garnison du château de `loserId` perd `damage` PV. */
-  | { type: "siegeDuelWon"; lordId: string; loserId: string; castleId: SeatId; damage: number };
+  | { type: "siegeDuelWon"; lordId: string; loserId: string; castleId: SeatId; damage: number }
+  | { type: "upgradeBought"; lordId: string; upgrade: UpgradeId; level: number }
+  /** L'Assaut Final commence (25 min de jeu) : sièges +50 %, entretien doublé, vagues IA sans plafond. */
+  | { type: "suddenDeath" }
+  | { type: "relicFound"; lordId: string; relic: RelicId; source: RelicSource };
 
 export function castlesOf(castles: Record<string, Castle>, lordId: string): Castle[] {
   return SEAT_IDS.map((id) => castles[id]).filter((c): c is Castle => c?.ownerId === lordId);
@@ -334,6 +347,10 @@ export function parseCommand(input: unknown): Command | null {
       return isId(input.councilId) && (input.choice === 0 || input.choice === 1)
         ? { type: "councilChoice", councilId: input.councilId, choice: input.choice }
         : null;
+    case "buyUpgrade":
+      return isUpgradeId(input.upgrade) ? { type: "buyUpgrade", upgrade: input.upgrade } : null;
+    case "reinforce":
+      return isId(input.armyId) ? { type: "reinforce", armyId: input.armyId } : null;
     default:
       return null;
   }

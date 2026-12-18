@@ -33,9 +33,10 @@ function syncMap<Source, Target extends object>(
 }
 
 function updateLord(target: LordState, lord: Lord) {
-  const { house, resources, ...fields } = lord;
-  assign(target as unknown as Fields, { ...fields, houseJson: JSON.stringify(house) });
+  const { house, resources, upgrades, relics, ...fields } = lord;
+  assign(target as unknown as Fields, { ...fields, houseJson: JSON.stringify(house), relics: relics.join(",") });
   assign(target.resources as unknown as Fields, { ...resources });
+  assign(target.upgrades as unknown as Fields, { ...upgrades });
 }
 
 function updateFlat(target: object, value: object) {

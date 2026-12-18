@@ -7,13 +7,15 @@ import {
   LORD_AURA_ATTACK_BONUS,
   lordAuraCovers,
   MAX_ARMIES_PER_LORD,
-  MAX_ESCORT_ARMIES,
+  maxEscortArmies,
+  reinforceCost,
   RESOURCE_IDS,
   RESOURCES,
   SEATS,
   TICKS_PER_MINUTE,
   UNIT_TYPES,
   UNITS,
+  upkeepMultiplier,
   type ArmyRole,
   type Lord,
   type SeatId,
@@ -21,6 +23,7 @@ import {
 } from "@realms/shared";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { armiesOf, selectEscortCount, useWorldStore } from "@/stores/worldStore";
+import { CastleUpgrades } from "./CastleUpgrades";
 import { formatRate } from "./format";
 import { ResourceIcon } from "./icons";
 import { UnitIcon } from "./UnitIcon";
@@ -107,18 +110,22 @@ function SelectedArmyPanel({ me }: { me: Lord }) {
   if (!army) return null;
 
   const escort = army.role === "escort";
-  const escortFull = !escort && escortCount >= MAX_ESCORT_ARMIES;
+  const maxEscort = maxEscortArmies(me);
+  const escortFull = !escort && escortCount >= maxEscort;
   const roleBlocked = army.ownerId !== me.id || (!escort && (!heroAlive || escortFull));
   const roleTitle = escort
     ? "Renvoie ce régiment défendre le château, devant la porte."
     : !heroAlive
       ? "Votre Seigneur est tombé : nul ne peut le suivre pour l'instant."
       : escortFull
-        ? `La suite du Seigneur est au complet (${MAX_ESCORT_ARMIES} régiments) : renvoyez-en un au château d'abord.`
+        ? `La suite du Seigneur est au complet (${maxEscort} régiments) : renvoyez-en un au château d'abord.`
         : "Ce régiment suit le Seigneur en formation et attaque la même cible que lui.";
 
   const def = UNITS[army.unit];
   const ratio = army.count / def.size;
+  const wounded = army.ownerId === me.id && Math.ceil(army.count) < def.size;
+  const refill = reinforceCost(army.unit, army.count, me.upgrades.barracks);
+  const refillAffordable = RESOURCE_IDS.every((id) => me.resources[id] >= (refill[id] ?? 0));
   const status = army.besieging ? "besieging" : army.fighting ? "fighting" : army.moving ? "moving" : "idle";
   const mission = army.siegeTargetId
     ? `Siège de ${SEATS[army.siegeTargetId as SeatId]?.name ?? "?"}`
@@ -170,10 +177,33 @@ function SelectedArmyPanel({ me }: { me: Lord }) {
         {escort ? "Garder le château" : "Suivre le Seigneur"}
         {!escort && (
           <span className="text-[9px] font-normal tabular-nums text-stone-400">
-            Suite {escortCount} / {MAX_ESCORT_ARMIES}
+            Suite {escortCount} / {maxEscort}
           </span>
         )}
       </button>
+      {wounded && (
+        <button
+          type="button"
+          disabled={army.fighting || !refillAffordable}
+          onClick={() => send({ type: "reinforce", armyId: army.id })}
+          title={
+            army.fighting
+              ? "Impossible d'envoyer des renforts à un régiment au combat : dégagez-le d'abord."
+              : "Complète immédiatement le régiment (amélioration Renforts du château : −15 % par niveau)."
+          }
+          className="flex flex-col items-center gap-0.5 rounded-sm border border-emerald-500/70 bg-emerald-950/40 px-3 py-1.5 text-[11px] font-semibold text-emerald-100 transition hover:border-emerald-300 hover:bg-emerald-900/50 disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          Renforts
+          <span className="flex items-center gap-1.5 text-[10px] font-normal tabular-nums">
+            {RESOURCE_IDS.filter((id) => refill[id] !== undefined).map((id) => (
+              <span key={id} className={`flex items-center gap-0.5 ${me.resources[id] < (refill[id] ?? 0) ? "text-red-400" : "text-stone-200"}`}>
+                <ResourceIcon id={id} className="h-3 w-3" />
+                {refill[id]}
+              </span>
+            ))}
+          </span>
+        </button>
+      )}
       {me.exiled && (
         <button
           type="button"
@@ -222,7 +252,7 @@ function CompactRecruitButton({ unit, me, oathbreaker, armyCapReached, hotkey }:
 
 export function ActionBar({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) {
   const armyCount = useWorldStore((s) => armiesOf(s.snapshot, s.playerId).length);
-  const upkeepPerTick = useWorldStore((s) => getUpkeepPerTick(armiesOf(s.snapshot, s.playerId)));
+  const upkeepPerTick = useWorldStore((s) => getUpkeepPerTick(armiesOf(s.snapshot, s.playerId))) * upkeepMultiplier(gameTimeMs);
   const open = useSettingsStore((s) => s.recruitOpen);
   const toggle = useSettingsStore((s) => s.toggleRecruit);
   const oathbreaker = me.oathbreakerUntilMs > gameTimeMs;
@@ -237,6 +267,7 @@ export function ActionBar({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-4 z-50 flex flex-col items-center gap-2">
       <SelectedArmyPanel me={me} />
+      <CastleUpgrades me={me} />
       {open ? (
         <>
           <ForgedPanel className="pointer-events-auto flex items-stretch gap-2 px-3 py-2.5">

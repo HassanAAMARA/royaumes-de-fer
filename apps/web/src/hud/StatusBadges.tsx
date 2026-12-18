@@ -7,6 +7,10 @@ import {
   OATHBREAKER_BOUNTY_GOLD,
   OATHBREAKER_RECRUIT_SURCHARGE,
   SEATS,
+  SUDDEN_DEATH_MS,
+  SUDDEN_DEATH_SIEGE_BONUS,
+  SUDDEN_DEATH_UPKEEP_FACTOR,
+  SUDDEN_DEATH_WARNING_MS,
   UNREST_PRODUCTION_MALUS,
   VENDETTA_BONUS_GOLD,
   VENDETTA_BONUS_INFLUENCE,
@@ -42,12 +46,43 @@ export function StatusBadges({ me, gameTimeMs }: { me: Lord; gameTimeMs: number 
   const unrest = me.unrestUntilMs - gameTimeMs;
   const fervor = me.fervorUntilMs - gameTimeMs;
   const mourning = heirIn - gameTimeMs;
-  if (!enemyName && frenzy <= 0 && oathbreaker <= 0 && unrest <= 0 && fervor <= 0 && mourning <= 0 && !me.starving && !me.exiled && besieged.length === 0) {
+  const finalAssaultIn = SUDDEN_DEATH_MS - gameTimeMs;
+  const finalAssault = finalAssaultIn <= SUDDEN_DEATH_WARNING_MS;
+  if (
+    !finalAssault &&
+    !enemyName &&
+    frenzy <= 0 &&
+    oathbreaker <= 0 &&
+    unrest <= 0 &&
+    fervor <= 0 &&
+    mourning <= 0 &&
+    !me.starving &&
+    !me.exiled &&
+    besieged.length === 0
+  ) {
     return null;
   }
 
+  const finalAssaultEffects = `sièges +${percent(SUDDEN_DEATH_SIEGE_BONUS)}, entretien en Vivres ×${SUDDEN_DEATH_UPKEEP_FACTOR}, les Maisons rivales lancent toutes leurs troupes`;
+
   return (
     <div className="pointer-events-auto flex flex-wrap justify-center gap-2">
+      {finalAssault &&
+        (finalAssaultIn > 0 ? (
+          <Badge
+            className="border-red-400/60 bg-[linear-gradient(180deg,rgba(60,14,10,0.95),rgba(26,6,4,0.95))] text-red-100"
+            title={`Bientôt l'Assaut Final : ${finalAssaultEffects}. Préparez vos remparts et vos greniers.`}
+          >
+            ASSAUT FINAL DANS {formatDuration(finalAssaultIn)}
+          </Badge>
+        ) : (
+          <Badge
+            className="animate-pulse border-red-500/90 bg-[linear-gradient(180deg,rgba(140,16,8,0.95),rgba(60,6,2,0.95))] text-red-50"
+            title={`L'Assaut Final : ${finalAssaultEffects}. Prenez le trône !`}
+          >
+            ⚔ ASSAUT FINAL · sièges +{percent(SUDDEN_DEATH_SIEGE_BONUS)} · entretien ×{SUDDEN_DEATH_UPKEEP_FACTOR}
+          </Badge>
+        ))}
       {me.exiled && (
         <Badge
           onClick={() => focusCamera(me.campX, me.campZ)}

@@ -2,9 +2,13 @@ import {
   MAP_EVENT_HOLD_MS,
   MAP_EVENTS,
   OATHBREAKER_BOUNTY_GOLD,
+  RELICS,
   SEATS,
   SIEGE_DUEL_CASTLE_LOSS,
+  SUDDEN_DEATH_SIEGE_BONUS,
+  SUDDEN_DEATH_UPKEEP_FACTOR,
   UNITS,
+  UPGRADES,
   VENDETTA_BONUS_GOLD,
   VENDETTA_BONUS_INFLUENCE,
   type WorldEvent,
@@ -154,6 +158,24 @@ export function describeEvent(
       }
       if (event.loserId === me) return { tone: "error", message: `Votre Seigneur a perdu son duel devant ${castle} : la garnison perd courage (−${percent} % de PV).` };
       return null;
+    }
+
+    case "upgradeBought":
+      return event.lordId === me
+        ? { tone: "success", message: `${UPGRADES[event.upgrade].label} niveau ${event.level} : ${UPGRADES[event.upgrade].effect}.` }
+        : null;
+
+    case "suddenDeath":
+      return {
+        tone: "error",
+        message: `L'ASSAUT FINAL commence ! Sièges +${Math.round(SUDDEN_DEATH_SIEGE_BONUS * 100)} %, entretien en Vivres ×${SUDDEN_DEATH_UPKEEP_FACTOR}, les Maisons rivales lancent toutes leurs troupes. Prenez le trône !`,
+      };
+
+    case "relicFound": {
+      const relic = RELICS[event.relic];
+      const how = event.source === "treasure" ? "dans le Trésor Contesté" : "sur le Seigneur vaincu aux portes";
+      if (event.lordId === me) return { tone: "success", message: `Relique trouvée ${how} : ${relic.label} (${relic.effect}).` };
+      return { tone: "info", message: `La Maison ${name(event.lordId)} s'empare d'une relique : ${relic.label}.` };
     }
 
     // Effets visuels seulement (voir combatFeel).

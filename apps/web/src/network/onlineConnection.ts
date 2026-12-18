@@ -1,10 +1,10 @@
 import { Client, type Room } from "@colyseus/sdk";
-import type { Army, Castle, Hero, House, Lord, MapEvent, Treaty, WorldEvent, WorldSnapshot } from "@realms/shared";
+import { isRelicId, NO_UPGRADES, type Army, type Castle, type Hero, type House, type Lord, type MapEvent, type RelicId, type Treaty, type WorldEvent, type WorldSnapshot } from "@realms/shared";
 import type { ConnectionHandlers, GameConnection } from "./types";
 
 export const WORLD_SERVER_URL = process.env.NEXT_PUBLIC_WORLD_SERVER_URL ?? "ws://localhost:2567";
 
-type SyncedLord = Omit<Lord, "house"> & { houseJson: string };
+type SyncedLord = Omit<Lord, "house" | "relics"> & { houseJson: string; relics?: string };
 
 interface SyncedState {
   gameTimeMs?: number;
@@ -28,10 +28,12 @@ function parseHouse(json: string): House {
   return house;
 }
 
+const parseRelics = (csv = ""): RelicId[] => csv.split(",").filter(isRelicId);
+
 function toSnapshot(state: SyncedState): WorldSnapshot {
   const lords: Record<string, Lord> = {};
-  for (const [id, { houseJson, ...lord }] of Object.entries(state.lords ?? {})) {
-    if (houseJson) lords[id] = { ...lord, house: parseHouse(houseJson) };
+  for (const [id, { houseJson, relics, ...lord }] of Object.entries(state.lords ?? {})) {
+    if (houseJson) lords[id] = { ...lord, upgrades: lord.upgrades ?? NO_UPGRADES, house: parseHouse(houseJson), relics: parseRelics(relics) };
   }
   return {
     gameTimeMs: state.gameTimeMs ?? 0,

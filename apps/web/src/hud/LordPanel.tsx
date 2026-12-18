@@ -6,7 +6,8 @@ import {
   LORD_AURA_ATTACK_BONUS,
   LORD_AURA_RADIUS,
   LORD_TRAITS,
-  MAX_ESCORT_ARMIES,
+  maxEscortArmies,
+  RELICS,
   type Lord,
 } from "@realms/shared";
 import { focusMyCastle } from "@/game/camera/focusHome";
@@ -18,18 +19,18 @@ import { formatDuration } from "./format";
 import { ForgedPanel } from "./ui/ForgedPanel";
 
 /** Suite du Seigneur : compteur et bascule « appeler » / « renvoyer au château » (touche G). */
-function EscortRow({ alive }: { alive: boolean }) {
+function EscortRow({ alive, max }: { alive: boolean; max: number }) {
   const count = useWorldStore(selectEscortCount);
   const calling = count === 0;
   return (
     <div className="flex items-center justify-between gap-2 rounded-sm border border-[#4a3b26] bg-black/30 px-2 py-1">
       <span
-        title={`Jusqu'à ${MAX_ESCORT_ARMIES} régiments suivent le Seigneur en formation et attaquent la même cible que lui. Les autres gardent le château.`}
+        title={`Jusqu'à ${max} régiments suivent le Seigneur en formation et attaquent la même cible que lui. Les autres gardent le château.`}
         className="cursor-help text-[11px] text-stone-300"
       >
         <span className="text-yellow-300">♛</span> Suite :{" "}
         <span className={`tabular-nums ${count > 0 ? "text-amber-100" : "text-stone-400"}`}>
-          {count} / {MAX_ESCORT_ARMIES}
+          {count} / {max}
         </span>
       </span>
       <button
@@ -112,7 +113,21 @@ export function LordPanel({ me, gameTimeMs }: { me: Lord; gameTimeMs: number }) 
           </span>
         </div>
 
-        <EscortRow alive={hero.alive} />
+        {me.relics.length > 0 && (
+          <div className="flex flex-wrap gap-1">
+            {me.relics.map((relic) => (
+              <span
+                key={relic}
+                title={`Relique : ${RELICS[relic].effect}, jusqu'à la fin de la partie.`}
+                className="cursor-help rounded-sm border border-fuchsia-400/60 bg-fuchsia-950/40 px-1.5 py-0.5 text-[10px] text-fuchsia-100 shadow-[0_0_6px_rgba(217,70,239,0.35)]"
+              >
+                ✦ {RELICS[relic].label}
+              </span>
+            ))}
+          </div>
+        )}
+
+        <EscortRow alive={hero.alive} max={maxEscortArmies(me)} />
 
         <button
           type="button"

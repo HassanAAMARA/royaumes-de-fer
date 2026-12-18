@@ -12,6 +12,16 @@ export const ResourcesState = schema(
 );
 export type ResourcesState = SchemaType<typeof ResourcesState>;
 
+export const UpgradesState = schema(
+  {
+    walls: t.uint8(),
+    forge: t.uint8(),
+    barracks: t.uint8(),
+  },
+  "UpgradesState",
+);
+export type UpgradesState = SchemaType<typeof UpgradesState>;
+
 export const LordState = schema(
   {
     id: t.string(),
@@ -33,6 +43,9 @@ export const LordState = schema(
     nextCouncilMs: t.number(),
     swornEnemyId: t.string(),
     swornCastleId: t.string(),
+    upgrades: UpgradesState,
+    /** Reliques du Seigneur, séparées par des virgules. */
+    relics: t.string(),
   },
   "LordState",
 );

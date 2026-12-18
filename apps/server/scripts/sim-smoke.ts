@@ -10,10 +10,15 @@ import {
   steerHero,
   getDilemma,
   getProductionPerTick,
+  getSeasonState,
   getUnitCost,
+  getUpkeepPerTick,
   getWorldTerrain,
   lordAuraCovers,
   MAX_ESCORT_ARMIES,
+  maxEscortArmies,
+  reinforceCost,
+  SUDDEN_DEATH_MS,
   pactInfluenceCost,
   parseCommand,
   PRESET_HOUSES,
@@ -24,7 +29,10 @@ import {
   SEATS,
   seatFacing,
   WorldSim,
+  type Army,
+  type Hero,
   type House,
+  type Lord,
   type LordTraitId,
   type Point,
   type SeatId,
@@ -984,6 +992,30 @@ const rich = (sim: WorldSim, lordId: string) => {
       `à ${Math.hypot(hero.x - foe.x, hero.z - foe.z).toFixed(1)} pas`,
     );
   }
+
+  // Lame de Fer-Noir : +15 % sur le combo, rien sur la frappe lourde.
+  {
+    const { sim, spot } = arena();
+    const [foe] = armiesOf(sim, aiLordId("crown"));
+    const strikeDamage = (action: "light" | "heavy") => {
+      sim.debugPlaceArmy(foe.id, spot[0], spot[1] + 4);
+      foe.count = 30;
+      act(sim, action, { dx: 0, dz: 1 });
+      const damage = strikesOf(stepFor(sim, 700))[0]?.hits[0]?.damage ?? 0;
+      stepFor(sim, 2_500);
+      return damage;
+    };
+    const plain = strikeDamage("light");
+    const heavyPlain = strikeDamage("heavy");
+    sim.state.lords.p1.relics = ["blackIronBlade"];
+    const blessed = strikeDamage("light");
+    const heavyBlessed = strikeDamage("heavy");
+    check(
+      "relique Lame de Fer-Noir : +15 % sur le combo seulement",
+      plain > 0 && Math.abs(blessed / plain - 1.15) < 1e-6 && Math.abs(heavyBlessed - heavyPlain) < 1e-9,
+      `${plain.toFixed(3)} → ${blessed.toFixed(3)}, lourde ${heavyPlain.toFixed(2)} → ${heavyBlessed.toFixed(2)}`,
+    );
+  }
 }
 
 /* ---------------- 12. Scénarios dynamiques : événements de carte, vendetta, duel aux portes ---------------- */
@@ -1156,6 +1188,12 @@ const rich = (sim: WorldSim, lordId: string) => {
       won?.type === "siegeDuelWon" && Math.abs(won.damage - castle.maxHp * 0.3) < 1e-6 && castle.hp <= castle.maxHp * 0.71 && won.castleId === "east",
       `${castle.hp.toFixed(0)}/${castle.maxHp}`,
     );
+    const relic = first.find((e) => e.type === "relicFound");
+    check(
+      "duel aux portes : le vainqueur ramasse une relique",
+      relic?.type === "relicFound" && relic.lordId === "p1" && relic.source === "duel" && p1.relics.length === 1 && p1.relics[0] === relic.relic,
+      p1.relics.join(", "),
+    );
     const avenged = first.find((e) => e.type === "vendettaAvenged");
     check(
       "vendetta : abattre l'Ennemi Juré en duel venge (+250 Or, +30 Influence)",
@@ -1170,6 +1208,225 @@ const rich = (sim: WorldSim, lordId: string) => {
       "duel aux portes : pas de second malus pendant le délai de repos",
       second.some((e) => e.type === "heroFallen") && !second.some((e) => e.type === "siegeDuelWon") && castle.hp >= hpAfterFirst,
     );
+  }
+}
+
+/* ---------------- 13. Fin de partie : améliorations du château, Assaut Final, reliques ---------------- */
+{
+  type Internals = {
+    captureCastle(castle: (typeof WorldSim.prototype.state.castles)[string], conquerorId: string): void;
+    spawnArmy(ownerId: string, unit: "infantry" | "archer" | "cavalry"): void;
+    launchOffensive(lord: Lord, idle: Army[], target: { kind: "castle"; id: SeatId; lordId: string }): void;
+    damageHero(target: Hero, damage: number, killerId: string, attackerId: string, breaksGuard: boolean, react: boolean, lethal?: boolean): unknown;
+  };
+  const nav = getNavGrid();
+  const fresh = () => {
+    const sim = new WorldSim({ allowTimeScale: true });
+    sim.addPlayer("p1", houseFor("north"));
+    sim.drainEvents();
+    return sim;
+  };
+  /** Terre ferme à plus de 110 m de tout château : ni garnison ni aura de Seigneur. */
+  const farLand = (): Point => {
+    for (let x = -160; x <= 160; x += 10) {
+      for (let z = -160; z <= 160; z += 10) {
+        if (Object.values(SEATS).some((s) => Math.hypot(s.x - x, s.z - z) < 110)) continue;
+        if (nav.isPassable(x, z, false) && nav.isPassable(x + 6, z, false)) return [x, z];
+      }
+    }
+    throw new Error("aucune terre libre");
+  };
+
+  check(
+    "améliorations et renforts validés côté serveur",
+    parseCommand({ type: "buyUpgrade", upgrade: "forge" })?.type === "buyUpgrade" &&
+      parseCommand({ type: "buyUpgrade", upgrade: "catapult" }) === null &&
+      parseCommand({ type: "reinforce", armyId: "a1" })?.type === "reinforce" &&
+      parseCommand({ type: "reinforce", armyId: "" }) === null,
+  );
+
+  // Remparts : PV max +25 % par niveau, gain immédiat, plafond au niveau 3, coût prélevé.
+  {
+    const sim = fresh();
+    const p1 = sim.state.lords.p1;
+    const castle = sim.state.castles.north;
+    p1.resources = { gold: 3_000, food: 500, steel: 1_000, influence: 0 };
+    castle.hp = 1_000;
+    sim.handleCommand("p1", { type: "buyUpgrade", upgrade: "walls" });
+    check(
+      "remparts I : PV max 1500, les 300 PV gagnés s'ajoutent aussitôt, coût prélevé",
+      p1.upgrades.walls === 1 && castle.maxHp === 1_500 && castle.hp === 1_300 && p1.resources.gold === 2_700 && p1.resources.steel === 900,
+      `${castle.hp}/${castle.maxHp}, ${p1.resources.gold} Or`,
+    );
+    sim.handleCommand("p1", { type: "buyUpgrade", upgrade: "walls" });
+    sim.handleCommand("p1", { type: "buyUpgrade", upgrade: "walls" });
+    const gold = p1.resources.gold;
+    sim.handleCommand("p1", { type: "buyUpgrade", upgrade: "walls" });
+    check("remparts : plafond au niveau 3 (PV max 2100)", p1.upgrades.walls === 3 && castle.maxHp === 2_100 && p1.resources.gold === gold, `${castle.maxHp}`);
+    const bought = sim.drainEvents().filter((e) => e.type === "upgradeBought");
+    check("remparts : chaque achat est annoncé", bought.length === 3);
+
+    p1.resources.gold = 10;
+    sim.handleCommand("p1", { type: "buyUpgrade", upgrade: "forge" });
+    check("forge refusée sans l'Or nécessaire", p1.upgrades.forge === 0 && sim.drainEvents().some((e) => e.type === "notice" && e.tone === "error"));
+
+    // Un château conquis prend les remparts de son nouveau maître.
+    (sim as unknown as Internals).captureCastle(sim.state.castles.crown, "p1");
+    check("château conquis : PV max selon les remparts du vainqueur", sim.state.castles.crown.maxHp === 2_100 && Math.abs(sim.state.castles.crown.hp - 2_100 * 0.35) < 1e-6);
+    castle.hp = 2_000;
+    sim.step(1000);
+    check("remparts III : 13 PV réparés par tick (4 sans remparts)", Math.abs(castle.hp - 2_013) < 1e-6, castle.hp.toFixed(1));
+  }
+
+  // Forge : +10 % d'attaque par niveau pour les régiments, rien pour le Seigneur.
+  {
+    const spot = farLand();
+    const lossWith = (forge: number) => {
+      const sim = fresh();
+      sim.state.lords.p1.upgrades.forge = forge;
+      const [mine] = armiesOf(sim, "p1");
+      const [foe] = armiesOf(sim, aiLordId("crown")).filter((a) => a.unit === "infantry");
+      sim.debugPlaceArmy(mine.id, spot[0], spot[1]);
+      sim.debugPlaceArmy(foe.id, spot[0] + 6, spot[1]);
+      const before = foe.count;
+      sim.step(1000);
+      return before - foe.count;
+    };
+    const plain = lossWith(0);
+    const forged = lossWith(3);
+    check("forge III : +30 % de soldats ennemis abattus", plain > 0 && Math.abs(forged / plain - 1.3) < 1e-6, `${plain.toFixed(3)} → ${forged.toFixed(3)}`);
+  }
+
+  // Renforts : régiment complété contre Or et Vivres, moins cher avec la caserne, refusé au combat.
+  {
+    const sim = fresh();
+    const p1 = sim.state.lords.p1;
+    p1.resources = { gold: 1_000, food: 1_000, steel: 0, influence: 0 };
+    const [army] = armiesOf(sim, "p1");
+    army.count = 10;
+    const cost = reinforceCost("infantry", 10, 0);
+    sim.handleCommand("p1", { type: "reinforce", armyId: army.id });
+    check(
+      "renforts : 20 soldats rendus, Or et Vivres prélevés",
+      army.count === 30 && cost.gold === 54 && cost.food === 40 && p1.resources.gold === 946 && p1.resources.food === 960,
+      `${cost.gold} Or, ${cost.food} Vivres`,
+    );
+    const discounted = reinforceCost("infantry", 10, 3);
+    check("renforts III : −45 %", discounted.gold === Math.ceil(20 * (20 / 30) * 4 * 0.55), `${discounted.gold} Or`);
+    army.count = 10;
+    army.fighting = true;
+    sim.handleCommand("p1", { type: "reinforce", armyId: army.id });
+    check("renforts refusés à un régiment au combat", army.count === 10 && p1.resources.gold === 946);
+    army.fighting = false;
+    army.count = 30;
+    sim.handleCommand("p1", { type: "reinforce", armyId: army.id });
+    check("renforts inutiles sur un régiment complet", p1.resources.gold === 946);
+  }
+
+  // Assaut Final : annonce à 25 min, entretien doublé, sièges +50 %, vagues IA sans plafond.
+  {
+    const sim = fresh();
+    rich(sim, "p1");
+    const p1 = sim.state.lords.p1;
+    const west = SEATS.west;
+    const castle = sim.state.castles.west;
+    const [army] = armiesOf(sim, "p1");
+    const camp = nav.nearestPassable(west.x + 25, west.z, false) as Point;
+    const clear = () => {
+      for (const a of armiesOf(sim, aiLordId("west"))) delete sim.state.armies[a.id];
+      sim.debugPlaceHero(aiLordId("west"), west.x + 150, west.z + 150);
+    };
+    sim.state.gameTimeMs = SUDDEN_DEATH_MS - 5_000;
+    sim.debugPlaceHero("p1", SEATS.north.x, SEATS.north.z + 30);
+    sim.debugPlaceArmy(army.id, camp[0], camp[1]);
+    sim.handleCommand("p1", { type: "siege", armyId: army.id, castleId: "west" });
+    const tickLoss = () => {
+      clear();
+      const hp = castle.hp;
+      sim.step(1000);
+      return hp - castle.hp;
+    };
+    tickLoss();
+    const before = tickLoss();
+    check("avant 25 min : pas d'Assaut Final", !sim.drainEvents().some((e) => e.type === "suddenDeath"));
+
+    const food = p1.resources.food;
+    const upkeep = getUpkeepPerTick(armiesOf(sim, "p1"));
+    sim.state.gameTimeMs = SUDDEN_DEATH_MS - 1;
+    const after = tickLoss();
+    const events = sim.drainEvents();
+    const production = getProductionPerTick(p1.house, getSeasonState(SUDDEN_DEATH_MS).season, castlesOf(sim.state.castles, "p1").length);
+    check("à 25 min : l'Assaut Final est annoncé une fois", events.filter((e) => e.type === "suddenDeath").length === 1);
+    check("Assaut Final : sièges +50 %", before > 0 && Math.abs(after / before - 1.5) < 0.02, `${before.toFixed(2)} → ${after.toFixed(2)} PV/tick`);
+    check(
+      "Assaut Final : entretien en Vivres doublé",
+      Math.abs(p1.resources.food - food - (production.food - 2 * upkeep)) < 1e-6,
+      `${(p1.resources.food - food).toFixed(3)} Vivres/tick`,
+    );
+    sim.step(3_000);
+    check("Assaut Final : pas de seconde annonce", !sim.drainEvents().some((e) => e.type === "suddenDeath"));
+  }
+  {
+    const launched = (gameTimeMs: number) => {
+      const sim = fresh();
+      const internals = sim as unknown as Internals;
+      const crown = sim.state.lords[aiLordId("crown")];
+      for (let i = 0; i < 4; i++) internals.spawnArmy(crown.id, "infantry");
+      sim.state.gameTimeMs = gameTimeMs;
+      internals.launchOffensive(crown, armiesOf(sim, crown.id), { kind: "castle", id: "north", lordId: "p1" });
+      return armiesOf(sim, crown.id).filter((a) => a.siegeTargetId === "north").length;
+    };
+    const capped = launched(SUDDEN_DEATH_MS - 60_000);
+    const unleashed = launched(SUDDEN_DEATH_MS);
+    check("vagues IA : 3 régiments au plus, puis tous sauf la garnison à l'Assaut Final", capped === 3 && unleashed === 5, `${capped} puis ${unleashed}`);
+  }
+
+  // Reliques : Trésor Contesté, Cor de Guerre, Cape du Nord.
+  {
+    const sim = fresh();
+    const p1 = sim.state.lords.p1;
+    const [army] = armiesOf(sim, "p1");
+    sim.state.mapEvents.evt999 = {
+      id: "evt999",
+      kind: "treasure",
+      x: army.x,
+      z: army.z,
+      radius: 16,
+      gold: 300,
+      food: 60,
+      steel: 200,
+      spawnedMs: 0,
+      expiresMs: 600_000,
+      claimantId: "p1",
+      progressMs: 13_000,
+      contested: false,
+    };
+    const events = run(sim, 4_000, (e) => e.type === "relicFound");
+    const found = events.find((e) => e.type === "relicFound");
+    check(
+      "Trésor Contesté : le Seigneur y trouve une relique",
+      found?.type === "relicFound" && found.source === "treasure" && p1.relics.length === 1,
+      p1.relics.join(", "),
+    );
+
+    rich(sim, "p1");
+    for (let i = 0; i < 6; i++) sim.handleCommand("p1", { type: "recruit", unit: "infantry" });
+    p1.relics = ["warHorn"];
+    sim.handleCommand("p1", { type: "callEscort" });
+    check(
+      "Cor de Guerre : la suite compte 5 régiments",
+      maxEscortArmies(p1) === 5 && armiesOf(sim, "p1").filter((a) => a.role === "escort").length === 5,
+      `${armiesOf(sim, "p1").filter((a) => a.role === "escort").length}`,
+    );
+
+    const hero = sim.state.heroes.p1;
+    const internals = sim as unknown as Internals;
+    p1.relics = ["northCloak"];
+    hero.hp = 50;
+    internals.damageHero(hero, 10, aiLordId("crown"), "", false, false);
+    check("Cape du Nord : −20 % de dégâts reçus", Math.abs(hero.hp - 42) < 1e-9, hero.hp.toFixed(1));
+    internals.damageHero(hero, hero.hp, aiLordId("crown"), "", true, false, true);
+    check("Cape du Nord : le coup de grâce reste fatal", !hero.alive);
   }
 }
 

@@ -21,6 +21,8 @@ export const ESCORT_SLOTS: readonly (readonly [lateral: number, back: number])[]
   [11, 15],
   [-11, 31],
   [11, 31],
+  // Cinquième régiment (Cor de Guerre) : au centre, derrière le second rang.
+  [0, 46],
 ];
 /** Le régiment ne se remet en route que si son emplacement s'est éloigné de plus que cela. */
 export const ESCORT_REPATH_DISTANCE = 5;
