@@ -16,7 +16,7 @@
     "lint": "npm run lint -w web",
     "models": "node scripts/build-models.mjs",
     "trees": "node scripts/build-trees.mjs",
-    "soldiers": "node scripts/build-infantry.mjs && node scripts/build-infantry.mjs archer"
+    "soldiers": "node scripts/build-infantry.mjs && node scripts/build-infantry.mjs archer && node scripts/build-cavalry.mjs"
   },
   "devDependencies": {
     "@gltf-transform/core": "^4.5.1",

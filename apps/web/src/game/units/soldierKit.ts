@@ -33,7 +33,7 @@ export interface SoldierAssets {
 const MAX_INSTANCES = 64;
 
 /** Soldats animés disponibles (un modèle cuit par arme). */
-export type SoldierKind = "infantry" | "archer";
+export type SoldierKind = "infantry" | "archer" | "cavalry";
 
 async function loadAssets(kind: SoldierKind): Promise<SoldierAssets> {
   const base = "/models/soldiers/";
@@ -57,7 +57,8 @@ async function loadAssets(kind: SoldierKind): Promise<SoldierAssets> {
   for (let i = 0; i < MAX_INSTANCES; i++) phase[i] = (i * 0.6180339887) % 1;
   geometry.setAttribute("aPhase", new THREE.InstancedBufferAttribute(phase, 1));
   // Les soldats se balancent et brandissent leurs armes : on élargit la boîte pour ne jamais les couper.
-  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 2.2);
+  // Le cheval est long et la lance dépasse : la sphère de la cavalerie est plus large.
+  geometry.boundingSphere = kind === "cavalry" ? new THREE.Sphere(new THREE.Vector3(0, 1.15, 0.15), 3.4) : new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 2.2);
 
   const texture = new THREE.DataTexture(animation, vertices, frames, THREE.RGBAIntegerFormat, THREE.UnsignedShortType);
   texture.internalFormat = "RGBA16UI";

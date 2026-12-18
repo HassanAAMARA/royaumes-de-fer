@@ -5,11 +5,12 @@ import { Billboard } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import { getSharedBannerTexture } from "@/heraldry/bannerTexture";
 import { useWorldStore } from "@/stores/worldStore";
 import { SEA_LEVEL } from "../config/world";
 import { onCombatEvent } from "../lord/combatFeel";
 import { terrain } from "../world/heightmap";
+import { POLE_HEIGHT } from "./bannerKit";
+import { RegimentBanner } from "./RegimentBanner";
 import { createClickGesture, LEFT_BUTTON, RIGHT_BUTTON } from "./clickGesture";
 import { FIGURE_SCALE, formationRadius, GAIT_FREQUENCY, getFormation } from "./formation";
 import { orderSelectedArmyToChase } from "./orders";
@@ -23,8 +24,6 @@ const POSITION_SMOOTHING = 10;
 const HEADING_SMOOTHING = 6;
 const BAR_WIDTH = 5;
 const BAR_HIDE_DISTANCE = 22;
-const POLE_HEIGHT = 5.5;
-
 /** Réaction à un coup du Seigneur : recul de la formation et éclair sur les armures. */
 const RECOIL_MS = 260;
 const RECOIL_DISTANCE = 0.7;
@@ -69,7 +68,6 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
 
   const root = useRef<THREE.Group>(null);
   const body = useRef<THREE.Group>(null);
-  const flag = useRef<THREE.Mesh>(null);
   const ring = useRef<THREE.Mesh>(null);
   const bar = useRef<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>(null);
   const badge = useRef<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>(null);
@@ -97,12 +95,16 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
   const radius = formationRadius(unit);
   const size = UNITS[unit].size;
   const rear = Math.min(...slots.map(([, z]) => z)) - 1.5;
-  const phase = useMemo(() => (armyId.length * 1.37) % (Math.PI * 2), [armyId]);
+  const phase = useMemo(() => {
+    let hash = 0;
+    for (let i = 0; i < armyId.length; i++) hash = (hash * 31 + armyId.charCodeAt(i)) % 6283;
+    return hash / 1000;
+  }, [armyId]);
   const gaitMaterial = useMemo(() => createNeutralMaterial(), []);
   useEffect(() => () => gaitMaterial.material.dispose(), [gaitMaterial]);
 
-  // Infanterie et archers : soldats animés (clips cuits en texture) dès que le modèle est chargé, figurines simples d'ici là.
-  const soldierAssets = useSoldierAssets(unit === "infantry" || unit === "archer" ? unit : null);
+  // Les trois armes ont un modèle animé (clips cuits en texture) ; figurines simples tant qu'il charge.
+  const soldierAssets = useSoldierAssets(unit);
   const rig = useMemo(
     () => (soldierAssets ? createSoldierMaterials(soldierAssets, house.primaryColor, house.secondaryColor) : null),
     [soldierAssets, house.primaryColor, house.secondaryColor],
@@ -248,8 +250,6 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
       m.flashed = flash > 0;
     }
 
-    if (flag.current) flag.current.rotation.y = Math.sin(t * 2 + phase) * 0.25;
-
     if (bar.current) {
       if (bar.current.parent) bar.current.parent.visible = camera.position.distanceToSquared(g.position) > BAR_HIDE_DISTANCE ** 2;
       bar.current.scale.x = Math.max(0.001, army.count / size);
@@ -303,14 +303,7 @@ function RegimentView({ armyId, unit, ownerId, house }: RegimentViewProps) {
         )}
 
         {/* Étendard du régiment */}
-        <mesh position={[0, POLE_HEIGHT / 2, rear]} castShadow>
-          <cylinderGeometry args={[0.06, 0.06, POLE_HEIGHT, 5]} />
-          <meshStandardMaterial color="#3a2a1a" />
-        </mesh>
-        <mesh ref={flag} position={[0, POLE_HEIGHT - 0.85, rear]}>
-          <planeGeometry args={[2.4, 1.5]} />
-          <meshStandardMaterial map={getSharedBannerTexture(house)} side={THREE.DoubleSide} roughness={0.85} />
-        </mesh>
+        <RegimentBanner house={house} phase={phase} rear={rear} />
 
         {/* Volume de clic invisible : plus facile à viser que les figurines. */}
         <mesh position={[0, 1.6, 0]}>

@@ -7,6 +7,7 @@ import * as THREE from "three";
 import { type GLTF, GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { seasonUniforms } from "../effects/seasonUniforms";
 import { terrain } from "./heightmap";
+import { getTreeTextures } from "./treeTextures";
 
 /*
  * Forêts de sapins instanciées (modèles CC0 Quaternius), placées d'après la carte de forêts
@@ -50,6 +51,63 @@ function injectTreeSnow(shader: Shader, height: number) {
     .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, uSnowColor, vTreeSnow * uWinter * 0.9);");
 }
 
+/**
+ * Détail procédural sans maillage ni lumière : l'écorce (sillons) ou les aiguilles (touffes) sont lues dans
+ * une petite texture de niveaux de gris, projetée en cylindre autour de l'axe de l'arbre (coordonnées d'objet,
+ * donc identiques d'une instance à l'autre mais à l'échelle de chacune). La même valeur module la couleur et
+ * sert de hauteur pour un bump à base de dérivées d'écran (aucun échantillonnage de plus), estompé avec la distance.
+ */
+function injectTreeDetail(shader: Shader, kind: "bark" | "needles") {
+  const bark = kind === "bark";
+  const textures = getTreeTextures();
+  shader.uniforms.uTreeMap = { value: bark ? textures.bark : textures.needles };
+  shader.vertexShader = shader.vertexShader
+    .replace("#include <common>", "#include <common>\nvarying vec3 vTreeP;")
+    .replace("#include <begin_vertex>", "#include <begin_vertex>\nvTreeP = position;");
+  shader.fragmentShader = shader.fragmentShader
+    .replace(
+      "#include <common>",
+      /* glsl */ `#include <common>
+uniform sampler2D uTreeMap;
+varying vec3 vTreeP;
+float treeH;
+float treeTex(vec3 p, float turns, float sy) {
+  float a = atan(p.x, p.z) * 0.15915494;
+  float b = fract(a);
+  vec2 uvA = vec2(a * turns, p.y * sy);
+  vec2 uvB = vec2(b * turns, p.y * sy);
+  vec2 gxA = dFdx(uvA); vec2 gyA = dFdy(uvA);
+  vec2 gxB = dFdx(uvB); vec2 gyB = dFdy(uvB);
+  bool useA = fwidth(a) <= fwidth(b);
+  return textureGrad(uTreeMap, useA ? uvA : uvB, useA ? gxA : gxB, useA ? gyA : gyB).r;
+}`,
+    )
+    .replace(
+      "#include <color_fragment>",
+      bark
+        ? /* glsl */ `#include <color_fragment>
+treeH = treeTex(vTreeP, 2.0, 0.42);
+diffuseColor.rgb *= mix(0.26, 1.2, treeH);`
+        : /* glsl */ `#include <color_fragment>
+treeH = treeTex(vTreeP, 9.0, 0.7) * 0.7 + treeTex(vTreeP, 2.0, 0.15) * 0.3;
+diffuseColor.rgb *= mix(0.4, 1.3, treeH);`,
+    )
+    .replace(
+      "#include <normal_fragment_maps>",
+      /* glsl */ `#include <normal_fragment_maps>
+{
+  float treeBumpFade = 1.0 - smoothstep(28.0, 70.0, length(vViewPosition));
+  vec2 treeDh = vec2(dFdx(treeH), dFdy(treeH)) * ${bark ? "0.05" : "0.025"} * treeBumpFade;
+  vec3 treeSx = dFdx(-vViewPosition);
+  vec3 treeSy = dFdy(-vViewPosition);
+  vec3 treeR1 = cross(treeSy, normal);
+  vec3 treeR2 = cross(normal, treeSx);
+  float treeDet = dot(treeSx, treeR1) * faceDirection;
+  normal = normalize(abs(treeDet) * normal - sign(treeDet) * (treeDh.x * treeR1 + treeDh.y * treeR2));
+}`,
+    );
+}
+
 function sliceGeometry(geometry: THREE.BufferGeometry, start: number, count: number) {
   const source = geometry.getIndex();
   if (!source) return geometry.clone();
@@ -82,8 +140,12 @@ function pineParts(gltf: GLTF): PinePart[] {
       baked.computeBoundingBox();
       const height = Math.max(1, baked.boundingBox?.max.y ?? 1);
       const snowy = source.name !== "Wood";
-      material.onBeforeCompile = (shader) => (snowy ? injectTreeSnow(shader, height) : injectTreeShade(shader, height));
-      material.customProgramCacheKey = () => `${snowy ? "pine-snow" : "pine-trunk"}-${height.toFixed(2)}`;
+      material.onBeforeCompile = (shader) => {
+        if (snowy) injectTreeSnow(shader, height);
+        else injectTreeShade(shader, height);
+        injectTreeDetail(shader, snowy ? "needles" : "bark");
+      };
+      material.customProgramCacheKey = () => `${snowy ? "pine-snow-needles" : "pine-trunk-bark"}-${height.toFixed(2)}`;
       const geometry = baked.groups.length > 1 ? sliceGeometry(baked, group.start, group.count) : baked;
       parts.push({ geometry, material });
     });
