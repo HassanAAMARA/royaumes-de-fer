@@ -13,6 +13,7 @@ export * from "./resources";
 export * from "./scenarios";
 export * from "./seasons";
 export * from "./sim/heroMotion";
+export * from "./sim/heroPath";
 export * from "./sim/WorldSim";
 export * from "./terrain";
 export * from "./units";

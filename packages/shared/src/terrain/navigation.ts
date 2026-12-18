@@ -172,7 +172,7 @@ export class NavGrid {
   }
 }
 
-class MinHeap {
+export class MinHeap {
   private nodes: number[] = [];
   private priorities: number[] = [];
 

@@ -36,10 +36,13 @@ export function insideCastleWalls(x: number, z: number, margin = 0) {
   });
 }
 
-function walkable(x: number, z: number, frozen: boolean) {
-  if (Math.hypot(x, z) > MAP_PLAYABLE_RADIUS || !getNavGrid().isPassable(x, z, frozen)) return false;
-  return !insideCastleWalls(x, z);
+/** Terre (ou glace) hors des remparts, dans la zone jouable : ni arbres ni soldats, voir `steerHero`. */
+export function heroWalkable(x: number, z: number, frozen: boolean, margin = 0) {
+  if (Math.hypot(x, z) > MAP_PLAYABLE_RADIUS - margin || !getNavGrid().isPassable(x, z, frozen)) return false;
+  return !insideCastleWalls(x, z, margin);
 }
+
+const walkable = (x: number, z: number, frozen: boolean) => heroWalkable(x, z, frozen);
 
 /** Vrai si le pas entre dans un soldat. Déjà au contact, le Seigneur peut s'en écarter. */
 function soldierBlocks(x: number, z: number, fromX: number, fromZ: number, discs: readonly SoldierDisc[]) {

@@ -592,6 +592,23 @@ const rich = (sim: WorldSim, lordId: string) => {
     check("la garnison reste à son poste", guards.every((a, i) => Math.hypot(a.x - posts[i][0], a.z - posts[i][1]) < 0.01 && !a.moving));
   }
 
+  // Clic droit en forêt : à 50 ms par image le Seigneur ne s'arrête pas après un pas et contourne les troncs.
+  {
+    for (const [from, to] of [
+      [[-15, 58], [7, 127]],
+      [[61, 109], [4, 140]],
+    ] as [Point, Point][]) {
+      const sim = new WorldSim({ allowTimeScale: true });
+      sim.addPlayer("p1", PRESET_HOUSES.find((h) => h.seatId === "north")!);
+      sim.debugPlaceHero("p1", from[0], from[1]);
+      const hero = sim.state.heroes.p1;
+      sim.handleCommand("p1", { type: "heroMove", x: to[0], z: to[1] });
+      for (let t = 0; t < 60_000 && hero.moving; t += 50) sim.step(50);
+      const left = Math.hypot(to[0] - hero.x, to[1] - hero.z);
+      check(`clic droit à ${from} → ${to} : le Seigneur arrive à moins de 5 m`, left < 5, `reste ${left.toFixed(1)} m`);
+    }
+  }
+
   // Traversée d'une rivière (été) : la suite contourne l'eau avec le pathfinding A*.
   {
     const sim = setup(2);

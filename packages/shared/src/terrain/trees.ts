@@ -67,6 +67,27 @@ export function listForestTrees(): ForestTree[] {
   return trees;
 }
 
+/** Vrai si (x, z) est à moins de `margin` d'un tronc (planification de trajet : pas de notion de point de départ). */
+export function treeNear(x: number, z: number, margin: number) {
+  const trees = listForestTrees();
+  if (trees.length === 0 || !buckets) return false;
+  const ix = Math.floor(x / CELL);
+  const iz = Math.floor(z / CELL);
+  for (let dz = -SEARCH; dz <= SEARCH; dz++) {
+    for (let dx = -SEARCH; dx <= SEARCH; dx++) {
+      const list = buckets.get((ix + dx) * 73856093 + (iz + dz) * 19349663);
+      if (!list) continue;
+      for (const tree of list) {
+        const reach = tree.radius + margin;
+        const ox = x - tree.x;
+        const oz = z - tree.z;
+        if (ox * ox + oz * oz < reach * reach) return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Vrai si (x, z) entre dans un tronc. Un Seigneur déjà dedans peut s'en éloigner. */
 export function forestBlocks(x: number, z: number, fromX: number, fromZ: number) {
   const trees = listForestTrees();

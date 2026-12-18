@@ -172,6 +172,7 @@ import {
 } from "../world";
 import { soldierDiscs } from "../formation";
 import { steerHero } from "./heroMotion";
+import { findHeroDetour } from "./heroPath";
 
 const MAX_TIME_SCALE = 60;
 /** Soldats tués par tick = effectif × attaque × COMBAT_RATE / défense adverse. */
@@ -316,6 +317,9 @@ interface HeroDamageResult {
  * Simulation autoritaire du monde, sans dépendance réseau ni rendu.
  * Exécutée par le serveur Colyseus (source de vérité) ou localement en mode solo.
  */
+/** ~3 s d'attente à la vitesse du Seigneur devant des soldats qui barrent la route. */
+const HERO_STALL_MAX_M = 24;
+
 export class WorldSim {
   readonly state: WorldSnapshot = { gameTimeMs: 0, timeScale: 1, lords: {}, armies: {}, treaties: {}, castles: {}, heroes: {}, mapEvents: {} };
   private events: WorldEvent[] = [];
@@ -327,6 +331,8 @@ export class WorldSim {
   private readonly protectedUntil = new Map<string, number>();
   /** Direction de marche continue des Seigneurs en vue incarnée. */
   private readonly steering = new Map<string, { dx: number; dz: number; untilMs: number }>();
+  /** Mètres de pas perdus contre des soldats, par Seigneur (au-delà de HERO_STALL_MAX_M le point est abandonné). */
+  private readonly heroStall = new Map<string, number>();
   private readonly recentDilemmas = new Map<string, string[]>();
   /** Charge en cours des Seigneurs (clé : id du Seigneur) : la cible que leur suite attaque aussi. */
   private readonly charges = new Map<string, string>();
@@ -569,6 +575,7 @@ export class WorldSim {
   private orderHeroMove(lord: Lord, x: number, z: number) {
     const hero = this.livingHero(lord);
     if (!hero) return this.notice(lord.id, "error", "Votre Seigneur est tombé : l'Héritier n'a pas encore pris l'épée.");
+    this.heroStall.delete(hero.id);
     const nav = getNavGrid();
     const [tx, tz] = clampToMap(x, z);
     if (!nav.isPassable(tx, tz, this.frozen)) {
@@ -1744,7 +1751,8 @@ export class WorldSim {
    * pour ne pas traverser un sapin ou un régiment entre deux points de passage.
    */
   private followHeroPath(hero: Hero, path: Point[], budget: number, discs: ReturnType<typeof soldierDiscs>) {
-    while (budget > 0 && path.length > 0) {
+    let detours = 0;
+    while (budget > 1e-3 && path.length > 0) {
       const [wx, wz] = path[0];
       const dx = wx - hero.x;
       const dz = wz - hero.z;
@@ -1755,10 +1763,28 @@ export class WorldSim {
       }
       hero.heading = Math.atan2(dx, dz);
       const step = Math.min(budget, distance);
+      // Un reste de pas (arrondis) ne dit rien d'un blocage : on le garde pour le prochain tick.
+      if (step < 0.02) break;
       let result = steerHero(hero.x, hero.z, dx / distance, dz / distance, step, this.frozen, discs);
       let advanced = Math.hypot(result.x - hero.x, result.z - hero.z);
-      // Un tronc ou un régiment barre la ligne : on tente de le contourner avant d'abandonner le point.
+      // Un tronc ou un régiment barre la ligne : on cherche un passage entre les arbres, puis on tente un pas de côté,
+      // avant d'abandonner le point. Le trajet de la grille de navigation ignore les sapins.
+      // Sans les soldats, le pas aurait-il abouti ? Alors ce sont eux qui bloquent : on attend, on ne contourne pas un arbre.
+      let terrainBlocked = false;
       if (advanced < step * 0.25) {
+        const bare = steerHero(hero.x, hero.z, dx / distance, dz / distance, step, this.frozen, []);
+        terrainBlocked = Math.hypot(bare.x - hero.x, bare.z - hero.z) < step * 0.25;
+      }
+      if (terrainBlocked && detours < 2) {
+        detours++;
+        const detour = findHeroDetour([hero.x, hero.z], [wx, wz], this.frozen);
+        if (detour && detour.length > 0) {
+          path.unshift(...detour);
+          continue;
+        }
+      }
+      // Le pas de côté ne sert qu'à contourner des soldats : contre le terrain il ferait osciller le Seigneur sur place.
+      if (advanced < step * 0.25 && !terrainBlocked) {
         const aim = Math.atan2(dx, dz);
         for (const sign of [1, -1]) {
           const side = aim + sign * 1.15;
@@ -1771,10 +1797,18 @@ export class WorldSim {
           if (advanced >= step * 0.25) break;
         }
       }
-      if (advanced < 0.05) {
+      if (advanced < Math.min(0.05, step * 0.25)) {
+        // Des soldats barrent le passage : ils bougent, on attend un peu (3 s) au lieu d'abandonner le point.
+        const stalled = this.heroStall.get(hero.id) ?? 0;
+        const crowded = discs.some((d) => Math.hypot(d.x - hero.x, d.z - hero.z) < d.radius + 2.5);
+        if (crowded && stalled < HERO_STALL_MAX_M) {
+          this.heroStall.set(hero.id, stalled + budget);
+          return;
+        }
         path.shift();
         continue;
       }
+      this.heroStall.delete(hero.id);
       hero.x = result.x;
       hero.z = result.z;
       hero.targetX = result.x;
